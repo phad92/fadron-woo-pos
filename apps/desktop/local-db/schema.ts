@@ -48,10 +48,6 @@ CREATE TABLE IF NOT EXISTS local_shifts (
   sync_status TEXT NOT NULL DEFAULT 'PENDING'
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS idx_one_open_shift_per_terminal
-  ON local_shifts (terminal_id)
-  WHERE closed_at IS NULL;
-
 CREATE TABLE IF NOT EXISTS local_sales (
   id TEXT PRIMARY KEY,
   shift_id TEXT NOT NULL,
@@ -183,6 +179,23 @@ export function openPosDatabase(dbPath: string): DatabaseSync {
   if (!cashierCols.some((c) => c.name === 'phone')) {
     db.exec("ALTER TABLE cached_cashiers ADD COLUMN phone TEXT NOT NULL DEFAULT '';");
   }
+
+  // Close any legacy duplicate open shifts per terminal before creating the partial unique index.
+  db.exec(`
+    UPDATE local_shifts
+    SET closed_at = COALESCE(closed_at, opened_at)
+    WHERE closed_at IS NULL
+      AND id NOT IN (
+        SELECT id FROM (
+          SELECT id, ROW_NUMBER() OVER (PARTITION BY terminal_id ORDER BY opened_at DESC) AS rn
+          FROM local_shifts
+          WHERE closed_at IS NULL
+        ) WHERE rn = 1
+      );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_one_open_shift_per_terminal
+      ON local_shifts (terminal_id)
+      WHERE closed_at IS NULL;
+  `);
 
   return db;
 }
