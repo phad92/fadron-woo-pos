@@ -1,0 +1,238 @@
+<?php
+
+if (!defined('ABSPATH')) {
+    exit;
+}
+
+class WooPOS_Sync_Endpoints
+{
+    public static function register_routes(): void
+    {
+        register_rest_route('woopos/v1', '/bootstrap', [
+            'methods' => 'GET',
+            'callback' => [self::class, 'bootstrap'],
+            'permission_callback' => ['WooPOS_Auth', 'verify_request'],
+        ]);
+
+        register_rest_route('woopos/v1', '/cashiers', [
+            'methods' => 'GET',
+            'callback' => [self::class, 'cashiers'],
+            'permission_callback' => ['WooPOS_Auth', 'verify_request'],
+        ]);
+
+        register_rest_route('woopos/v1', '/products/changes', [
+            'methods' => 'GET',
+            'callback' => [self::class, 'product_changes'],
+            'permission_callback' => ['WooPOS_Auth', 'verify_request'],
+        ]);
+
+        register_rest_route('woopos/v1', '/refunds/changes', [
+            'methods' => 'GET',
+            'callback' => [self::class, 'refund_changes'],
+            'permission_callback' => ['WooPOS_Auth', 'verify_request'],
+        ]);
+
+        register_rest_route('woopos/v1', '/shifts', [
+            'methods' => 'POST',
+            'callback' => [self::class, 'sync_shift'],
+            'permission_callback' => ['WooPOS_Auth', 'verify_request'],
+        ]);
+
+        register_rest_route('woopos/v1', '/audit', [
+            'methods' => 'POST',
+            'callback' => [self::class, 'sync_audit'],
+            'permission_callback' => ['WooPOS_Auth', 'verify_request'],
+        ]);
+    }
+
+    public static function bootstrap(): WP_REST_Response
+    {
+        return new WP_REST_Response([
+            'currency' => get_woocommerce_currency(),
+            'pricesIncludeTax' => wc_prices_include_tax(),
+            'serverTime' => gmdate('c'),
+            'cashiers' => self::query_cashiers(),
+            'products' => self::query_products('1970-01-01T00:00:00Z'),
+            'nextCursor' => gmdate('c'),
+        ], 200);
+    }
+
+    public static function cashiers(): WP_REST_Response
+    {
+        return new WP_REST_Response([
+            'cashiers' => self::query_cashiers(),
+            'serverTime' => gmdate('c'),
+        ], 200);
+    }
+
+    public static function product_changes(WP_REST_Request $request): WP_REST_Response
+    {
+        $cursor = sanitize_text_field((string) ($request->get_param('cursor') ?: '1970-01-01T00:00:00Z'));
+        return new WP_REST_Response([
+            'products' => self::query_products($cursor),
+            'nextCursor' => gmdate('c'),
+        ], 200);
+    }
+
+    public static function refund_changes(WP_REST_Request $request): WP_REST_Response
+    {
+        $cursor = sanitize_text_field((string) ($request->get_param('cursor') ?: '1970-01-01T00:00:00Z'));
+        $refunds = wc_get_orders([
+            'type' => 'shop_order_refund',
+            'date_created' => '>' . strtotime($cursor),
+            'limit' => 50,
+        ]);
+
+        $items = [];
+        foreach ($refunds as $refund) {
+            $parent = wc_get_order($refund->get_parent_id());
+            if (!$parent || !$parent->get_meta('_woopos_sale_id')) {
+                continue;
+            }
+            $items[] = [
+                'wcRefundId' => $refund->get_id(),
+                'wcOrderId' => $parent->get_id(),
+                'saleId' => (string) $parent->get_meta('_woopos_sale_id'),
+                'receiptNumber' => (string) $parent->get_meta('_woopos_receipt_no'),
+                'amountMinor' => (int) round(abs((float) $refund->get_total()) * 100),
+                'reason' => $refund->get_reason(),
+                'createdAt' => $refund->get_date_created()?->date('c') ?? gmdate('c'),
+            ];
+        }
+
+        return new WP_REST_Response(['refunds' => $items, 'nextCursor' => gmdate('c')], 200);
+    }
+
+    public static function sync_shift(WP_REST_Request $request): WP_REST_Response|WP_Error
+    {
+        global $wpdb;
+        $data = $request->get_json_params();
+        if (!is_array($data) || empty($data['id'])) {
+            return new WP_Error('woopos_bad_request', 'Missing shift id.', ['status' => 400]);
+        }
+
+        $wpdb->replace($wpdb->prefix . 'woopos_shifts', [
+            'id' => sanitize_text_field((string) $data['id']),
+            'terminal_id' => sanitize_text_field((string) ($data['terminalId'] ?? '')),
+            'cashier_id' => sanitize_text_field((string) ($data['cashierId'] ?? '')),
+            'opening_float_minor' => (int) ($data['openingFloatMinor'] ?? 0),
+            'cash_paid_out_minor' => (int) ($data['cashPaidOutMinor'] ?? 0),
+            'closing_cash_minor' => isset($data['closingCashMinor']) ? (int) $data['closingCashMinor'] : null,
+            'opened_at' => sanitize_text_field((string) ($data['openedAt'] ?? current_time('mysql', true))),
+            'closed_at' => !empty($data['closedAt']) ? sanitize_text_field((string) $data['closedAt']) : null,
+        ]);
+
+        return new WP_REST_Response(['ok' => true], 200);
+    }
+
+    public static function sync_audit(WP_REST_Request $request): WP_REST_Response|WP_Error
+    {
+        global $wpdb;
+        $data = $request->get_json_params();
+        if (!is_array($data) || empty($data['id'])) {
+            return new WP_Error('woopos_bad_request', 'Missing audit id.', ['status' => 400]);
+        }
+
+        $wpdb->replace($wpdb->prefix . 'woopos_audit_logs', [
+            'id' => sanitize_text_field((string) $data['id']),
+            'terminal_id' => sanitize_text_field((string) ($data['terminalId'] ?? '')),
+            'actor_id' => sanitize_text_field((string) ($data['actorId'] ?? '')),
+            'action' => sanitize_text_field((string) ($data['action'] ?? '')),
+            'payload' => wp_json_encode($data['payload'] ?? null),
+            'created_at' => sanitize_text_field((string) ($data['createdAt'] ?? current_time('mysql', true))),
+        ]);
+
+        return new WP_REST_Response(['ok' => true], 200);
+    }
+
+    private static function query_cashiers(): array
+    {
+        $users = get_users([
+            'meta_key' => '_woopos_offline_verifier',
+            'meta_compare' => 'EXISTS',
+        ]);
+
+        $out = [];
+        foreach ($users as $user) {
+            $role = (string) ($user->get('_woopos_role') ?: 'cashier');
+            $status = (string) ($user->get('_woopos_status') ?: 'active');
+            $surname = (string) ($user->last_name ?: '');
+            $othernames = (string) ($user->first_name ?: '');
+            $full_name = trim($othernames . ' ' . $surname) ?: $user->display_name;
+            $phone = (string) (get_user_meta($user->ID, '_woopos_phone', true) ?: get_user_meta($user->ID, 'billing_phone', true));
+            $out[] = [
+                'id' => (string) $user->ID,
+                'name' => $full_name,
+                'surname' => $surname,
+                'othernames' => $othernames,
+                'phone' => $phone,
+                'role' => $role === 'supervisor' ? 'supervisor' : 'cashier',
+                'status' => $status === 'revoked' ? 'revoked' : 'active',
+                'offlineVerifier' => (string) $user->get('_woopos_offline_verifier'),
+                'salt' => (string) $user->get('_woopos_offline_salt'),
+                'expiresAt' => gmdate('c', time() + 48 * 3600),
+            ];
+        }
+
+        return $out;
+    }
+
+    private static function query_products(string $cursor): array
+    {
+        $products = wc_get_products([
+            'limit' => 200,
+            'date_modified' => '>' . strtotime($cursor),
+            'status' => ['publish', 'draft'],
+        ]);
+
+        $out = [];
+        foreach ($products as $product) {
+            if ($product->is_type('variable')) {
+                foreach ($product->get_children() as $variation_id) {
+                    $variation = wc_get_product($variation_id);
+                    if (!$variation) {
+                        continue;
+                    }
+                    $out[] = self::format_product_dto($variation, $product->get_id(), $variation->get_id());
+                }
+                continue;
+            }
+
+            $out[] = self::format_product_dto($product, $product->get_id(), 0);
+        }
+
+        return $out;
+    }
+
+    private static function format_product_dto(WC_Product $product, int $wc_product_id, int $variation_id): array
+    {
+        $image_id = (int) $product->get_image_id();
+        if (!$image_id && $variation_id > 0) {
+            $parent = wc_get_product($wc_product_id);
+            if ($parent) {
+                $image_id = (int) $parent->get_image_id();
+            }
+        }
+        $image_url = $image_id ? wp_get_attachment_image_url($image_id, 'woocommerce_thumbnail') : null;
+
+        $barcode = (string) $product->get_meta('_woopos_barcode');
+        if ($barcode === '' && method_exists($product, 'get_global_unique_id')) {
+            $barcode = (string) $product->get_global_unique_id();
+        }
+
+        return [
+            'wcProductId' => $wc_product_id,
+            'variationId' => $variation_id,
+            'sku' => $product->get_sku(),
+            'barcode' => $barcode,
+            'name' => $product->get_name(),
+            'imageUrl' => $image_url ?: null,
+            'priceMinor' => (int) round((float) $product->get_price() * 100),
+            'taxClass' => $product->get_tax_class() ?: 'standard',
+            'manageStock' => $product->managing_stock(),
+            'stockQuantity' => $product->get_stock_quantity(),
+            'status' => $product->get_status(),
+            'updatedAt' => $product->get_date_modified()?->date('c') ?? gmdate('c'),
+        ];
+    }
+}

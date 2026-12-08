@@ -1,0 +1,165 @@
+import { DatabaseSync } from 'node:sqlite';
+
+const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS cached_cashiers (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  surname TEXT NOT NULL DEFAULT '',
+  othernames TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL DEFAULT '',
+  offline_verifier TEXT NOT NULL,
+  salt TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('cashier', 'supervisor', 'admin')),
+  status TEXT NOT NULL CHECK (status IN ('active', 'revoked')),
+  failed_attempts INTEGER NOT NULL DEFAULT 0,
+  locked_until TEXT DEFAULT NULL,
+  cached_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS local_products (
+  wc_product_id INTEGER NOT NULL,
+  variation_id INTEGER NOT NULL DEFAULT 0,
+  sku TEXT NOT NULL DEFAULT '',
+  barcode TEXT NOT NULL DEFAULT '',
+  name TEXT NOT NULL,
+  image_url TEXT DEFAULT NULL,
+  price_minor INTEGER NOT NULL,
+  tax_class TEXT NOT NULL DEFAULT 'standard',
+  manage_stock INTEGER NOT NULL DEFAULT 0,
+  cached_stock INTEGER DEFAULT NULL,
+  status TEXT NOT NULL DEFAULT 'publish',
+  catalogue_version TEXT NOT NULL,
+  PRIMARY KEY (wc_product_id, variation_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_local_products_barcode ON local_products (barcode);
+CREATE INDEX IF NOT EXISTS idx_local_products_sku ON local_products (sku);
+
+CREATE TABLE IF NOT EXISTS local_shifts (
+  id TEXT PRIMARY KEY,
+  terminal_id TEXT NOT NULL,
+  cashier_id TEXT NOT NULL,
+  opening_float_minor INTEGER NOT NULL DEFAULT 0,
+  cash_paid_out_minor INTEGER NOT NULL DEFAULT 0,
+  closing_cash_minor INTEGER DEFAULT NULL,
+  opened_at TEXT NOT NULL,
+  closed_at TEXT DEFAULT NULL,
+  sync_status TEXT NOT NULL DEFAULT 'PENDING'
+);
+
+CREATE TABLE IF NOT EXISTS local_sales (
+  id TEXT PRIMARY KEY,
+  shift_id TEXT NOT NULL,
+  cashier_id TEXT NOT NULL,
+  receipt_seq INTEGER NOT NULL UNIQUE,
+  receipt_number TEXT NOT NULL UNIQUE,
+  prev_hash TEXT NOT NULL,
+  row_hash TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'COMPLETED',
+  currency TEXT NOT NULL DEFAULT 'GHS',
+  net_minor INTEGER NOT NULL,
+  nhil_minor INTEGER NOT NULL,
+  getfund_minor INTEGER NOT NULL,
+  vat_minor INTEGER NOT NULL,
+  discount_minor INTEGER NOT NULL DEFAULT 0,
+  total_minor INTEGER NOT NULL,
+  buyer_name TEXT DEFAULT NULL,
+  buyer_tin TEXT DEFAULT NULL,
+  fiscal_status TEXT NOT NULL DEFAULT 'PENDING',
+  fiscal_sdc_id TEXT DEFAULT NULL,
+  fiscal_qr TEXT DEFAULT NULL,
+  sync_status TEXT NOT NULL DEFAULT 'PENDING',
+  wc_order_id INTEGER DEFAULT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS local_sale_items (
+  id TEXT PRIMARY KEY,
+  sale_id TEXT NOT NULL REFERENCES local_sales(id) ON DELETE CASCADE,
+  wc_product_id INTEGER NOT NULL,
+  variation_id INTEGER NOT NULL DEFAULT 0,
+  sku_snapshot TEXT NOT NULL,
+  name_snapshot TEXT NOT NULL,
+  quantity INTEGER NOT NULL,
+  unit_price_minor INTEGER NOT NULL,
+  net_minor INTEGER NOT NULL,
+  nhil_minor INTEGER NOT NULL,
+  getfund_minor INTEGER NOT NULL,
+  vat_minor INTEGER NOT NULL,
+  line_total_minor INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS local_payments (
+  id TEXT PRIMARY KEY,
+  sale_id TEXT NOT NULL REFERENCES local_sales(id) ON DELETE CASCADE,
+  method TEXT NOT NULL DEFAULT 'CASH',
+  amount_minor INTEGER NOT NULL,
+  received_minor INTEGER NOT NULL,
+  change_minor INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS outbox_events (
+  id TEXT PRIMARY KEY,
+  event_type TEXT NOT NULL,
+  aggregate_id TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'PENDING',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_outbox_pending ON outbox_events (status, next_attempt_at);
+
+CREATE TABLE IF NOT EXISTS sync_cursors (
+  stream_name TEXT PRIMARY KEY,
+  last_cursor TEXT NOT NULL,
+  last_success_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS local_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS local_audit_logs (
+  id TEXT PRIMARY KEY,
+  actor_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  payload TEXT DEFAULT NULL,
+  created_at TEXT NOT NULL,
+  sync_status TEXT NOT NULL DEFAULT 'PENDING'
+);
+`;
+
+/**
+ * Opens a SQLite database with WAL mode, synchronous=FULL, and foreign keys enabled,
+ * and ensures all Phase 2 tables and indexes exist.
+ */
+export function openPosDatabase(dbPath: string): DatabaseSync {
+  const db = new DatabaseSync(dbPath);
+  db.exec('PRAGMA journal_mode = WAL;');
+  db.exec('PRAGMA synchronous = FULL;');
+  db.exec('PRAGMA foreign_keys = ON;');
+  db.exec(SCHEMA_SQL);
+
+  // Additive column migration for existing local databases.
+  const cols = db.prepare('PRAGMA table_info(local_products)').all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === 'image_url')) {
+    db.exec('ALTER TABLE local_products ADD COLUMN image_url TEXT DEFAULT NULL;');
+  }
+
+  const cashierCols = db.prepare('PRAGMA table_info(cached_cashiers)').all() as Array<{ name: string }>;
+  if (!cashierCols.some((c) => c.name === 'surname')) {
+    db.exec("ALTER TABLE cached_cashiers ADD COLUMN surname TEXT NOT NULL DEFAULT '';");
+  }
+  if (!cashierCols.some((c) => c.name === 'othernames')) {
+    db.exec("ALTER TABLE cached_cashiers ADD COLUMN othernames TEXT NOT NULL DEFAULT '';");
+  }
+  if (!cashierCols.some((c) => c.name === 'phone')) {
+    db.exec("ALTER TABLE cached_cashiers ADD COLUMN phone TEXT NOT NULL DEFAULT '';");
+  }
+
+  return db;
+}

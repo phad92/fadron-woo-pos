@@ -1,0 +1,425 @@
+import crypto from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import {
+  ESCPOS_COMMANDS,
+  RECEIPT_CURRENCY_LABEL,
+  type DrawerPin,
+} from '@woopos/shared-types';
+import type {
+  CreatePosOrderRequest,
+  LocalSaleRecord,
+  OrderLineItemPayload,
+  ProductChangeDto,
+} from '@woopos/contracts';
+import { calculateBasketTax, type TaxClass } from '@woopos/tax-engine';
+import { computeSaleRowHash } from '../../local-db/hash-chain.js';
+import type { SqlitePosRepository } from '../../local-db/sqlite-repository.js';
+import {
+  buildDrawerKickBuffer,
+  buildEscPosReceipt,
+  buildNativeQrEscPos,
+  buildRasterQrFallback,
+  type PrinterSettings,
+} from '../printing/escpos-receipt.js';
+import type { RawPrinterTransport } from '../printing/windows-spooler.js';
+import type { GraFiscalService } from '../sync/gra-evat.js';
+
+export interface CartItemInput {
+  wcProductId: number;
+  variationId: number;
+  sku: string;
+  name: string;
+  quantity: number;
+  unitPriceMinor: number;
+  discountMinor?: number;
+  taxClass?: string;
+}
+
+export interface CompleteSaleInput {
+  terminalId: string;
+  cashierId: string;
+  shiftId: string;
+  pricesIncludeTax: boolean;
+  items: CartItemInput[];
+  receivedMinor: number;
+  buyerName?: string;
+  buyerTin?: string;
+}
+
+export interface CompleteSaleResult {
+  sale: LocalSaleRecord;
+  changeMinor: number;
+}
+
+export interface ShiftZReport {
+  shiftId: string;
+  cashierId: string;
+  openingFloatMinor: number;
+  cashSalesMinor: number;
+  cashPaidOutMinor: number;
+  expectedCashMinor: number;
+  closingCashMinor: number;
+  varianceMinor: number;
+  saleCount: number;
+}
+
+export type HardwareTestAction = 'test-print' | 'test-qr' | 'test-cut' | 'test-drawer' | 'open-drawer';
+
+function normalizeTaxClass(raw?: string): TaxClass {
+  if (raw === 'zero-rate' || raw === 'exempt') {
+    return raw;
+  }
+  return 'standard';
+}
+
+export class PosController {
+  constructor(
+    private readonly db: DatabaseSync,
+    private readonly repo: SqlitePosRepository,
+    private readonly graFiscal: GraFiscalService,
+    private readonly printer: RawPrinterTransport,
+    private readonly getPrinterSettings: () => PrinterSettings,
+  ) {}
+
+  searchProducts(query: string): ProductChangeDto[] {
+    return this.repo.searchProducts(query);
+  }
+
+  findByBarcode(barcode: string): ProductChangeDto | null {
+    return this.repo.findProductByBarcode(barcode);
+  }
+
+  openShift(terminalId: string, cashierId: string, openingFloatMinor: number): string {
+    const shiftId = crypto.randomUUID();
+    const openedAt = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO local_shifts (id, terminal_id, cashier_id, opening_float_minor, cash_paid_out_minor, opened_at, sync_status)
+         VALUES (?, ?, ?, ?, 0, ?, 'PENDING')`,
+      )
+      .run(shiftId, terminalId, cashierId, openingFloatMinor, openedAt);
+
+    this.repo.appendAuditLog(cashierId, 'SHIFT_OPEN', { shiftId, openingFloatMinor });
+    return shiftId;
+  }
+
+  recordCashPaidOut(shiftId: string, actorId: string, amountMinor: number, reference: string): void {
+    if (!Number.isInteger(amountMinor) || amountMinor <= 0) {
+      throw new RangeError('Cash paid out amount must be a positive integer in minor units');
+    }
+
+    this.db
+      .prepare(
+        `UPDATE local_shifts
+         SET cash_paid_out_minor = cash_paid_out_minor + ?
+         WHERE id = ? AND closed_at IS NULL`,
+      )
+      .run(amountMinor, shiftId);
+
+    this.repo.appendAuditLog(actorId, 'CASH_PAID_OUT', { shiftId, amountMinor, reference });
+  }
+
+  closeShift(shiftId: string, cashierId: string, closingCashMinor: number): ShiftZReport {
+    const shift = this.db
+      .prepare('SELECT * FROM local_shifts WHERE id = ?')
+      .get(shiftId) as Record<string, unknown> | undefined;
+
+    if (!shift) {
+      throw new Error(`Shift ${shiftId} not found`);
+    }
+
+    const salesAgg = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt, COALESCE(SUM(total_minor), 0) AS total_sales
+         FROM local_sales WHERE shift_id = ? AND status = 'COMPLETED'`,
+      )
+      .get(shiftId) as { cnt: number; total_sales: number };
+
+    const openingFloatMinor = Number(shift.opening_float_minor);
+    const cashPaidOutMinor = Number(shift.cash_paid_out_minor);
+    const cashSalesMinor = Number(salesAgg.total_sales);
+    const expectedCashMinor = openingFloatMinor + cashSalesMinor - cashPaidOutMinor;
+    const varianceMinor = closingCashMinor - expectedCashMinor;
+
+    this.db
+      .prepare("UPDATE local_shifts SET closing_cash_minor = ?, closed_at = ?, sync_status = 'PENDING' WHERE id = ?")
+      .run(closingCashMinor, new Date().toISOString(), shiftId);
+
+    this.repo.appendAuditLog(cashierId, 'SHIFT_CLOSE', {
+      shiftId,
+      expectedCashMinor,
+      closingCashMinor,
+      varianceMinor,
+    });
+
+    return {
+      shiftId,
+      cashierId: String(shift.cashier_id),
+      openingFloatMinor,
+      cashSalesMinor,
+      cashPaidOutMinor,
+      expectedCashMinor,
+      closingCashMinor,
+      varianceMinor,
+      saleCount: Number(salesAgg.cnt),
+    };
+  }
+
+  async completeCashSale(input: CompleteSaleInput): Promise<CompleteSaleResult> {
+    if (input.items.length === 0) {
+      throw new Error('Cannot complete sale with empty cart');
+    }
+
+    const basket = calculateBasketTax(
+      input.items.map((item) => ({
+        unitPriceMinor: item.unitPriceMinor,
+        quantity: item.quantity,
+        discountMinor: item.discountMinor ?? 0,
+        taxClass: normalizeTaxClass(item.taxClass),
+      })),
+      input.pricesIncludeTax,
+    );
+
+    if (input.receivedMinor < basket.totalMinor) {
+      throw new Error(
+        `Insufficient cash tender: received ${input.receivedMinor}, total ${basket.totalMinor}`,
+      );
+    }
+
+    const changeMinor = input.receivedMinor - basket.totalMinor;
+    const coords = await this.repo.nextReceiptCoordinates();
+    const saleId = crypto.randomUUID();
+    const receiptNumber = `POS-${String(coords.receiptSeq).padStart(6, '0')}`;
+    const createdAt = new Date().toISOString();
+
+    const linePayloads: OrderLineItemPayload[] = input.items.map((item, idx) => {
+      const taxLine = basket.lines[idx];
+      return {
+        wcProductId: item.wcProductId,
+        variationId: item.variationId,
+        sku: item.sku,
+        name: item.name,
+        quantity: item.quantity,
+        unitPriceMinor: item.unitPriceMinor,
+        subtotalMinor: taxLine.subtotalMinor,
+        discountMinor: taxLine.discountMinor,
+        netMinor: taxLine.netMinor,
+        nhilMinor: taxLine.nhilMinor,
+        getfundMinor: taxLine.getfundMinor,
+        vatMinor: taxLine.vatMinor,
+        lineTotalMinor: taxLine.lineTotalMinor,
+      };
+    });
+
+    const hashBase = {
+      id: saleId,
+      shiftId: input.shiftId,
+      cashierId: input.cashierId,
+      receiptSeq: coords.receiptSeq,
+      receiptNumber,
+      prevHash: coords.prevHash,
+      currency: RECEIPT_CURRENCY_LABEL,
+      netMinor: basket.netMinor,
+      nhilMinor: basket.nhilMinor,
+      getfundMinor: basket.getfundMinor,
+      vatMinor: basket.vatMinor,
+      discountMinor: basket.discountMinor,
+      totalMinor: basket.totalMinor,
+      createdAt,
+    };
+    const rowHash = computeSaleRowHash(hashBase);
+
+    const saleRecord: LocalSaleRecord = {
+      ...hashBase,
+      rowHash,
+      fiscalStatus: 'PENDING',
+      fiscalSdcId: null,
+      fiscalQr: null,
+      syncStatus: 'PENDING',
+      wcOrderId: null,
+    };
+
+    const outboxOrder: CreatePosOrderRequest = {
+      ...hashBase,
+      saleId,
+      terminalId: input.terminalId,
+      rowHash,
+      buyerName: input.buyerName,
+      buyerTin: input.buyerTin,
+      fiscalStatus: 'PENDING',
+      completedAt: createdAt,
+      items: linePayloads,
+    };
+
+    // 1. Local durability first: commit to SQLite WAL before printing or kicking drawer.
+    await this.repo.saveSaleAtomically(saleRecord, linePayloads, outboxOrder, {
+      id: crypto.randomUUID(),
+      method: 'CASH',
+      amountMinor: basket.totalMinor,
+      receivedMinor: input.receivedMinor,
+      changeMinor,
+    });
+
+    // 2. Attempt online GRA E-VAT fiscalization (falls back to offline queue on error).
+    const fiscalizedSale = await this.graFiscal.fiscalizeSale(
+      saleRecord,
+      linePayloads,
+      input.buyerName,
+      input.buyerTin,
+    );
+
+    // 3. Print thermal receipt and kick cash drawer.
+    const settings = this.getPrinterSettings();
+    const escpos = buildEscPosReceipt(settings, {
+      sale: fiscalizedSale,
+      items: linePayloads,
+      receivedMinor: input.receivedMinor,
+      changeMinor,
+      buyerName: input.buyerName,
+      buyerTin: input.buyerTin,
+      isReprint: false,
+      kickDrawer: true,
+    });
+    await this.printer.sendRaw(settings.printerName, escpos);
+
+    return { sale: fiscalizedSale, changeMinor };
+  }
+
+  async reprintReceipt(saleId: string, actorId: string): Promise<void> {
+    const sale = this.repo.listSales().find((s) => s.id === saleId);
+    if (!sale) {
+      throw new Error(`Sale ${saleId} not found`);
+    }
+
+    const itemRows = this.db
+      .prepare('SELECT * FROM local_sale_items WHERE sale_id = ?')
+      .all(saleId) as Array<Record<string, unknown>>;
+
+    const items: OrderLineItemPayload[] = itemRows.map((r) => ({
+      wcProductId: Number(r.wc_product_id),
+      variationId: Number(r.variation_id),
+      sku: String(r.sku_snapshot),
+      name: String(r.name_snapshot),
+      quantity: Number(r.quantity),
+      unitPriceMinor: Number(r.unit_price_minor),
+      subtotalMinor: Number(r.net_minor),
+      discountMinor: 0,
+      netMinor: Number(r.net_minor),
+      nhilMinor: Number(r.nhil_minor),
+      getfundMinor: Number(r.getfund_minor),
+      vatMinor: Number(r.vat_minor),
+      lineTotalMinor: Number(r.line_total_minor),
+    }));
+
+    const payment = this.db
+      .prepare('SELECT received_minor, change_minor FROM local_payments WHERE sale_id = ? LIMIT 1')
+      .get(saleId) as { received_minor: number; change_minor: number } | undefined;
+
+    const settings = this.getPrinterSettings();
+    const escpos = buildEscPosReceipt(settings, {
+      sale,
+      items,
+      receivedMinor: payment?.received_minor ?? sale.totalMinor,
+      changeMinor: payment?.change_minor ?? 0,
+      isReprint: true,
+      kickDrawer: false,
+    });
+
+    await this.printer.sendRaw(settings.printerName, escpos);
+    this.repo.appendAuditLog(actorId, 'RECEIPT_REPRINT', { saleId, receiptNumber: sale.receiptNumber });
+  }
+
+  async runHardwareTest(
+    action: HardwareTestAction,
+    actorId: string,
+    overridePin?: DrawerPin,
+  ): Promise<void> {
+    const settings = this.getPrinterSettings();
+    const pin = overridePin ?? settings.drawerPin;
+
+    if (action === 'test-drawer' || action === 'open-drawer') {
+      await this.printer.sendRaw(settings.printerName, buildDrawerKickBuffer(pin));
+      if (action === 'open-drawer') {
+        this.repo.appendAuditLog(actorId, 'MANUAL_DRAWER_OPEN', { pin });
+      }
+      return;
+    }
+
+    if (action === 'test-cut') {
+      const buf = Buffer.concat([
+        Buffer.from(ESCPOS_COMMANDS.INIT, 'binary'),
+        Buffer.from('WooPOS Auto-Cut Test\n\n\n', 'ascii'),
+        Buffer.from(ESCPOS_COMMANDS.FEED_AND_CUT, 'binary'),
+      ]);
+      await this.printer.sendRaw(settings.printerName, buf);
+      return;
+    }
+
+    if (action === 'test-qr') {
+      const payload = 'https://evat.gra.gov.gh/verify?sdc=TEST-12345';
+      const width = settings.paperWidth === '58mm' ? 32 : 48;
+      const qr =
+        settings.qrMode === 'native'
+          ? buildNativeQrEscPos(payload)
+          : buildRasterQrFallback(payload, width);
+      const buf = Buffer.concat([
+        Buffer.from(ESCPOS_COMMANDS.INIT, 'binary'),
+        Buffer.from('WooPOS GRA QR Test\n', 'ascii'),
+        qr,
+        Buffer.from('\n\n\n', 'ascii'),
+        settings.autoCut ? Buffer.from(ESCPOS_COMMANDS.FEED_AND_CUT, 'binary') : Buffer.alloc(0),
+      ]);
+      await this.printer.sendRaw(settings.printerName, buf);
+      return;
+    }
+
+    // test-print: sample GHS + Act 1151 receipt
+    const sampleSale: LocalSaleRecord = {
+      id: 'test-print',
+      shiftId: 'test-shift',
+      cashierId: actorId,
+      receiptSeq: 0,
+      receiptNumber: 'POS-TEST-000',
+      prevHash: '0'.repeat(64),
+      rowHash: '0'.repeat(64),
+      currency: RECEIPT_CURRENCY_LABEL,
+      netMinor: 10000,
+      nhilMinor: 250,
+      getfundMinor: 250,
+      vatMinor: 1500,
+      discountMinor: 0,
+      totalMinor: 12000,
+      fiscalStatus: 'SIGNED',
+      fiscalSdcId: 'SDC-TEST-001',
+      fiscalQr: 'https://evat.gra.gov.gh/verify?sdc=SDC-TEST-001',
+      syncStatus: 'SYNCED',
+      wcOrderId: null,
+      createdAt: new Date().toISOString(),
+    };
+    const buf = buildEscPosReceipt(settings, {
+      sale: sampleSale,
+      items: [
+        {
+          wcProductId: 0,
+          variationId: 0,
+          sku: 'TEST-01',
+          name: 'Sample Act 1151 Item',
+          quantity: 1,
+          unitPriceMinor: 12000,
+          subtotalMinor: 10000,
+          discountMinor: 0,
+          netMinor: 10000,
+          nhilMinor: 250,
+          getfundMinor: 250,
+          vatMinor: 1500,
+          lineTotalMinor: 12000,
+        },
+      ],
+      receivedMinor: 12000,
+      changeMinor: 0,
+      isReprint: false,
+      kickDrawer: false,
+    });
+    await this.printer.sendRaw(settings.printerName, buf);
+  }
+}

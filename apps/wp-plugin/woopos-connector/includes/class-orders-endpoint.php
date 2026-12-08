@@ -1,0 +1,249 @@
+<?php
+
+if (!defined('ABSPATH')) {
+    exit;
+}
+
+class WooPOS_Orders_Endpoint
+{
+    public static function register_routes(): void
+    {
+        register_rest_route('woopos/v1', '/orders', [
+            'methods' => 'POST',
+            'callback' => [self::class, 'create_order'],
+            'permission_callback' => ['WooPOS_Auth', 'verify_request'],
+        ]);
+
+        register_rest_route('woopos/v1', '/orders/by-sale/(?P<sale_id>[a-zA-Z0-9-]+)', [
+            'methods' => 'GET',
+            'callback' => [self::class, 'get_by_sale_id'],
+            'permission_callback' => ['WooPOS_Auth', 'verify_request'],
+        ]);
+    }
+
+    public static function get_by_sale_id(WP_REST_Request $request): WP_REST_Response|WP_Error
+    {
+        $sale_id = sanitize_text_field((string) $request->get_param('sale_id'));
+        $order_id = self::find_existing_order_id($sale_id);
+
+        if (!$order_id) {
+            return new WP_Error('woopos_order_not_found', 'No order found for saleId.', ['status' => 404]);
+        }
+
+        $order = wc_get_order($order_id);
+        return new WP_REST_Response([
+            'saleId' => $sale_id,
+            'wcOrderId' => $order_id,
+            'wcTotalMinor' => $order ? (int) round((float) $order->get_total() * 100) : 0,
+        ], 200);
+    }
+
+    public static function create_order(WP_REST_Request $request): WP_REST_Response|WP_Error
+    {
+        global $wpdb;
+        $data = $request->get_json_params();
+
+        if (!is_array($data) || empty($data['saleId']) || empty($data['items']) || !is_array($data['items'])) {
+            return new WP_Error('woopos_bad_request', 'Invalid order payload.', ['status' => 400]);
+        }
+
+        $sale_id = sanitize_text_field((string) $data['saleId']);
+        $lock_name = 'woopos_sale_' . md5($sale_id);
+        $acquired = (int) $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 5)', $lock_name));
+
+        if ($acquired !== 1) {
+            return new WP_Error('woopos_lock_timeout', 'Could not acquire sale lock.', ['status' => 503]);
+        }
+
+        try {
+            $existing_id = self::find_existing_order_id($sale_id);
+            if ($existing_id) {
+                $existing = wc_get_order($existing_id);
+                return new WP_REST_Response([
+                    'saleId' => $sale_id,
+                    'wcOrderId' => $existing_id,
+                    'alreadyExisted' => true,
+                    'wcTotalMinor' => $existing ? (int) round((float) $existing->get_total() * 100) : 0,
+                    'conflicts' => [],
+                ], 200);
+            }
+
+            $resolved_items = [];
+            foreach ($data['items'] as $item) {
+                $product_id = !empty($item['variationId']) ? (int) $item['variationId'] : (int) ($item['wcProductId'] ?? 0);
+                $product = wc_get_product($product_id);
+                if (!$product) {
+                    return new WP_Error('woopos_product_missing', "Product {$product_id} not found.", ['status' => 422]);
+                }
+                $resolved_items[] = [
+                    'product' => $product,
+                    'item' => $item,
+                ];
+            }
+
+            $order = wc_create_order(['status' => 'pending']);
+            $order->set_created_via('woopos');
+            $order->set_customer_id(0);
+            $order->set_billing_email('');
+            $order->set_currency(sanitize_text_field((string) ($data['currency'] ?? 'GHS')));
+            $order->set_payment_method('cod');
+            $order->set_payment_method_title('Cash (In-Store POS)');
+
+            $order->update_meta_data('_woopos_sale_id', $sale_id);
+            $order->update_meta_data('_woopos_receipt_no', sanitize_text_field((string) ($data['receiptNumber'] ?? '')));
+            $order->update_meta_data('_woopos_terminal_id', sanitize_text_field((string) ($data['terminalId'] ?? '')));
+            $order->update_meta_data('_woopos_cashier_id', sanitize_text_field((string) ($data['cashierId'] ?? '')));
+            if (!empty($data['fiscalSdcId'])) {
+                $order->update_meta_data('_woopos_fiscal_sdc_id', sanitize_text_field((string) $data['fiscalSdcId']));
+            }
+            if (!empty($data['buyerName'])) {
+                $order->set_billing_first_name(sanitize_text_field((string) $data['buyerName']));
+            }
+            if (!empty($data['buyerTin'])) {
+                $order->update_meta_data('_woopos_buyer_tin', sanitize_text_field((string) $data['buyerTin']));
+            }
+
+            $total_nhil_minor = 0;
+            $total_getfund_minor = 0;
+            $total_vat_minor = 0;
+
+            foreach ($resolved_items as $entry) {
+                $product = $entry['product'];
+                $item = $entry['item'];
+
+                $qty = max(1, (int) ($item['quantity'] ?? 1));
+                $net_major = ((int) ($item['netMinor'] ?? 0)) / 100;
+                $subtotal_major = ((int) ($item['subtotalMinor'] ?? 0)) / 100;
+
+                $nhil_minor = (int) ($item['nhilMinor'] ?? 0);
+                $getfund_minor = (int) ($item['getfundMinor'] ?? 0);
+                $vat_minor = (int) ($item['vatMinor'] ?? 0);
+
+                $total_nhil_minor += $nhil_minor;
+                $total_getfund_minor += $getfund_minor;
+                $total_vat_minor += $vat_minor;
+
+                $line_tax_major = ($nhil_minor + $getfund_minor + $vat_minor) / 100;
+
+                $item_id = $order->add_product($product, $qty, [
+                    'subtotal' => $subtotal_major,
+                    'total' => $net_major,
+                ]);
+                $order_item = $order->get_item($item_id);
+                if ($order_item instanceof WC_Order_Item_Product && $line_tax_major > 0) {
+                    $order_item->set_subtotal_tax($line_tax_major);
+                    $order_item->set_total_tax($line_tax_major);
+                    $order_item->set_taxes([
+                        'subtotal' => [1 => $nhil_minor / 100, 2 => $getfund_minor / 100, 3 => $vat_minor / 100],
+                        'total' => [1 => $nhil_minor / 100, 2 => $getfund_minor / 100, 3 => $vat_minor / 100],
+                    ]);
+                    $order_item->save();
+                }
+            }
+
+            $tax_lines = [
+                ['rate_id' => 1, 'code' => 'GH-NHIL-2.5', 'label' => 'NHIL (2.5%)', 'minor' => $total_nhil_minor],
+                ['rate_id' => 2, 'code' => 'GH-GETFUND-2.5', 'label' => 'GETFund (2.5%)', 'minor' => $total_getfund_minor],
+                ['rate_id' => 3, 'code' => 'GH-VAT-15', 'label' => 'VAT (15%)', 'minor' => $total_vat_minor],
+            ];
+            foreach ($tax_lines as $tax_line) {
+                if ($tax_line['minor'] <= 0) {
+                    continue;
+                }
+                $tax_item = new WC_Order_Item_Tax();
+                $tax_item->set_rate_id($tax_line['rate_id']);
+                $tax_item->set_rate_code($tax_line['code']);
+                $tax_item->set_label($tax_line['label']);
+                $tax_item->set_tax_total($tax_line['minor'] / 100);
+                $tax_item->set_shipping_tax_total(0);
+                $order->add_item($tax_item);
+            }
+
+            $order->calculate_totals(false);
+            $total_tax_major = ($total_nhil_minor + $total_getfund_minor + $total_vat_minor) / 100;
+            if ($total_tax_major > 0 && (float) $order->get_cart_tax() === 0.0) {
+                $order->set_cart_tax($total_tax_major);
+                $order->set_total(round((float) $order->get_total() + $total_tax_major, wc_get_price_decimals()));
+            }
+            $order->set_status('completed', 'Completed via WooPOS');
+            $order_id = $order->save();
+
+            $wpdb->insert(
+                $wpdb->prefix . 'woopos_sale_locks',
+                ['sale_id' => $sale_id, 'wc_order_id' => $order_id],
+                ['%s', '%d']
+            );
+
+            $conflicts = self::detect_conflicts($order, $sale_id, (int) ($data['totalMinor'] ?? 0));
+
+            return new WP_REST_Response([
+                'saleId' => $sale_id,
+                'wcOrderId' => $order_id,
+                'alreadyExisted' => false,
+                'wcTotalMinor' => (int) round((float) $order->get_total() * 100),
+                'conflicts' => $conflicts,
+            ], 201);
+        } finally {
+            $wpdb->query($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $lock_name));
+        }
+    }
+
+    private static function find_existing_order_id(string $sale_id): int
+    {
+        global $wpdb;
+        $locked_id = $wpdb->get_var(
+            $wpdb->prepare("SELECT wc_order_id FROM {$wpdb->prefix}woopos_sale_locks WHERE sale_id = %s", $sale_id)
+        );
+        if ($locked_id) {
+            return (int) $locked_id;
+        }
+
+        $orders = wc_get_orders([
+            'meta_key' => '_woopos_sale_id',
+            'meta_value' => $sale_id,
+            'limit' => 1,
+            'return' => 'ids',
+        ]);
+
+        return !empty($orders) ? (int) $orders[0] : 0;
+    }
+
+    private static function detect_conflicts(WC_Order $order, string $sale_id, int $pos_total_minor): array
+    {
+        global $wpdb;
+        $conflicts = [];
+        $table = $wpdb->prefix . 'woopos_conflicts';
+
+        $wc_total_minor = (int) round((float) $order->get_total() * 100);
+        if ($pos_total_minor > 0 && abs($wc_total_minor - $pos_total_minor) > 1) {
+            $wpdb->insert($table, [
+                'sale_id' => $sale_id,
+                'wc_order_id' => $order->get_id(),
+                'conflict_type' => 'TOTAL_MISMATCH',
+                'expected_value' => (string) $pos_total_minor,
+                'observed_value' => (string) $wc_total_minor,
+            ]);
+            $conflicts[] = ['type' => 'TOTAL_MISMATCH', 'detail' => "POS={$pos_total_minor} vs WC={$wc_total_minor}"];
+        }
+
+        foreach ($order->get_items() as $item) {
+            if (!$item instanceof WC_Order_Item_Product) {
+                continue;
+            }
+            $product = $item->get_product();
+            if ($product && $product->managing_stock() && (int) $product->get_stock_quantity() < 0) {
+                $qty = (int) $product->get_stock_quantity();
+                $wpdb->insert($table, [
+                    'sale_id' => $sale_id,
+                    'wc_order_id' => $order->get_id(),
+                    'conflict_type' => 'OVERSELL',
+                    'expected_value' => '0',
+                    'observed_value' => (string) $qty,
+                ]);
+                $conflicts[] = ['type' => 'OVERSELL', 'detail' => "Product {$product->get_id()} stock={$qty}"];
+            }
+        }
+
+        return $conflicts;
+    }
+}

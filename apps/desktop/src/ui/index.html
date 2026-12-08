@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>WooPOS — Retail Kiosk</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- DEDICATED LOGIN PAGE (shown on initial sign-in or full sign-out) -->
+  <section id="login-page" class="login-page" hidden>
+    <div class="login-card">
+      <div class="login-brand">
+        <div class="brand-mark">W</div>
+        <div>
+          <div class="brand-title">WooPOS <span class="badge badge-gold">Act 1151</span></div>
+          <div class="brand-sub">Till 1 · Offline-First Retail Terminal</div>
+        </div>
+      </div>
+      <h1 class="login-heading">Cashier Sign In</h1>
+      <p class="muted">Select your cashier account and enter your PIN to open the register.</p>
+      <form id="login-page-form" class="form-grid">
+        <label>Cashier Account
+          <select id="login-cashier-select"></select>
+        </label>
+        <label>PIN
+          <input type="password" inputmode="numeric" id="login-pin-input" placeholder="Enter PIN (default 1234)" autocomplete="off" required />
+        </label>
+        <div class="auth-error" id="login-page-error" aria-live="assertive"></div>
+        <button type="submit" class="btn btn-primary btn-charge">Sign In to POS</button>
+      </form>
+    </div>
+  </section>
+
+  <div class="pos-shell" id="pos-shell" hidden>
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">W</div>
+        <div>
+          <div class="brand-title">WooPOS <span class="badge badge-gold">Act 1151</span></div>
+          <div class="brand-sub" id="shop-meta">Till 1 · Offline-First SQLite WAL</div>
+        </div>
+      </div>
+
+      <div class="status-pills">
+        <span class="pill" id="cashier-pill">Cashier: —</span>
+        <span class="pill" id="shift-pill">Shift: Closed</span>
+        <span class="pill pill-ok" id="outbox-pill">Outbox: 0 pending</span>
+        <button type="button" class="btn btn-ghost btn-sm" id="sync-now-btn">Sync Now</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="theme-toggle-btn" title="Toggle Light / Dark theme">Light Mode</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="lock-btn">Lock</button>
+        <button type="button" class="btn btn-danger-ghost btn-sm" id="signout-btn">Sign Out</button>
+      </div>
+    </header>
+
+    <aside class="sidebar" aria-label="POS Sections">
+      <nav class="side-nav">
+        <button type="button" class="tab-btn is-active" data-tab="register">Register</button>
+        <button type="button" class="tab-btn" data-tab="sales">Sales &amp; Reprints</button>
+        <button type="button" class="tab-btn" data-tab="shift">Shift &amp; Drawer</button>
+        <button type="button" class="tab-btn" data-tab="users">Cashiers</button>
+        <button type="button" class="tab-btn" data-tab="hardware">Hardware &amp; Sync</button>
+      </nav>
+    </aside>
+
+    <!-- REGISTER VIEW -->
+    <main class="view is-active" id="view-register">
+      <div class="register-grid">
+        <section class="catalogue-pane">
+          <div class="search-bar">
+            <input
+              type="search"
+              id="product-search"
+              class="search-input"
+              placeholder="Scan barcode or search product name / SKU (press /)"
+              autocomplete="off"
+              autofocus
+            />
+            <button type="button" class="btn btn-ghost" id="clear-search-btn">Clear</button>
+          </div>
+          <div class="product-grid" id="product-grid" aria-live="polite"></div>
+        </section>
+
+        <aside class="cart-pane">
+          <div class="cart-header">
+            <h2>Current Sale</h2>
+            <button type="button" class="btn btn-danger-ghost btn-sm" id="clear-cart-btn">Clear Cart</button>
+          </div>
+
+          <div class="cart-items" id="cart-items">
+            <div class="empty-state">Scan a barcode or tap a product to start a sale.</div>
+          </div>
+
+          <details class="b2b-box">
+            <summary>Optional B2B Buyer / GRA TIN</summary>
+            <div class="b2b-fields">
+              <input type="text" id="buyer-name" placeholder="Buyer / Company Name" />
+              <input type="text" id="buyer-tin" placeholder="Buyer GRA TIN (e.g. C000...)" />
+            </div>
+          </details>
+
+          <div class="tax-summary">
+            <div class="summary-row"><span>Net Subtotal</span><span class="mono" id="sum-net">GHS 0.00</span></div>
+            <div class="summary-row"><span>NHIL (2.5%)</span><span class="mono" id="sum-nhil">GHS 0.00</span></div>
+            <div class="summary-row"><span>GETFund (2.5%)</span><span class="mono" id="sum-getfund">GHS 0.00</span></div>
+            <div class="summary-row"><span>VAT (15%)</span><span class="mono" id="sum-vat">GHS 0.00</span></div>
+            <div class="summary-row summary-total"><span>TOTAL</span><span class="mono" id="sum-total">GHS 0.00</span></div>
+          </div>
+
+          <button type="button" class="btn btn-primary btn-charge" id="charge-btn" disabled>
+            Charge Cash · GHS 0.00
+          </button>
+        </aside>
+      </div>
+    </main>
+
+    <!-- SALES & REPRINTS VIEW -->
+    <main class="view" id="view-sales">
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Local Sales &amp; Hash-Chain Ledger</h2>
+          <button type="button" class="btn btn-ghost btn-sm" id="refresh-sales-btn">Refresh</button>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Seq</th>
+                <th>Receipt #</th>
+                <th>Total</th>
+                <th>Status</th>
+                <th>GRA E-VAT</th>
+                <th>WC Order</th>
+                <th>Time</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="sales-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <!-- SHIFT & DRAWER VIEW -->
+    <main class="view" id="view-shift">
+      <section class="panel shift-cards">
+        <div class="card">
+          <h3>Active Shift</h3>
+          <p class="muted" id="shift-details">No open shift. Open a shift with your starting float to begin selling.</p>
+          <div class="card-actions">
+            <button type="button" class="btn btn-primary" id="open-shift-btn">Open Shift</button>
+            <button type="button" class="btn btn-ghost" id="paid-out-btn" disabled>Cash Paid Out</button>
+            <button type="button" class="btn btn-danger" id="close-shift-btn" disabled>Close Shift (Z-Report)</button>
+          </div>
+        </div>
+        <div class="card" id="zreport-card" hidden>
+          <h3>Last Z-Report Summary</h3>
+          <div id="zreport-body" class="tax-summary"></div>
+        </div>
+      </section>
+    </main>
+
+    <!-- CASHIERS / USER MANAGEMENT VIEW -->
+    <main class="view" id="view-users">
+      <div class="settings-grid">
+        <section class="panel">
+          <div class="panel-head">
+            <h2>Cashier Accounts</h2>
+            <button type="button" class="btn btn-ghost btn-sm" id="refresh-users-btn">Refresh</button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Surname</th>
+                  <th>Other Names</th>
+                  <th>Phone</th>
+                  <th>Role</th>
+                  <th>Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="users-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="panel">
+          <h2>Add Cashier / Supervisor</h2>
+          <p class="muted">Create local offline-capable cashier accounts or reset a PIN (Supervisor/Admin only).</p>
+          <form id="add-user-form" class="form-grid">
+            <label>Surname
+              <input type="text" id="user-surname" placeholder="e.g. Boateng" required />
+            </label>
+            <label>Other Names
+              <input type="text" id="user-othernames" placeholder="e.g. Efua" required />
+            </label>
+            <label>Phone Number
+              <input type="tel" id="user-phone" placeholder="e.g. 0241234567" required />
+            </label>
+            <label>Role
+              <select id="user-role">
+                <option value="cashier">Cashier</option>
+                <option value="supervisor">Supervisor</option>
+              </select>
+            </label>
+            <label>PIN (4–6 digits)
+              <input type="password" inputmode="numeric" id="user-pin" minlength="4" maxlength="6" placeholder="e.g. 4321" required />
+            </label>
+            <button type="submit" class="btn btn-primary">Save Cashier</button>
+          </form>
+        </section>
+      </div>
+    </main>
+
+    <!-- HARDWARE & SYNC VIEW -->
+    <main class="view" id="view-hardware">
+      <div class="settings-grid">
+        <section class="panel">
+          <h2>Generic ESC/POS Printer &amp; Drawer</h2>
+          <form id="printer-form" class="form-grid">
+            <label>Windows Printer Name
+              <input type="text" id="cfg-printer-name" value="Generic / Text Only" />
+            </label>
+            <label>Paper Width
+              <select id="cfg-paper-width">
+                <option value="80mm">80mm (48 chars/line)</option>
+                <option value="58mm">58mm (32 chars/line)</option>
+              </select>
+            </label>
+            <label>Cash Drawer Kick Pin
+              <select id="cfg-drawer-pin">
+                <option value="pin2">Pin 2 (Epson / Star)</option>
+                <option value="pin5">Pin 5 (Xprinter / Munbyn / Clones)</option>
+              </select>
+            </label>
+            <label>GRA QR Print Mode
+              <select id="cfg-qr-mode">
+                <option value="native">Native Printer QR (Recommended)</option>
+                <option value="raster">Raster / Bitmap Fallback</option>
+              </select>
+            </label>
+            <label class="checkbox-row">
+              <input type="checkbox" id="cfg-auto-cut" checked />
+              Enable Auto-Cut (GS V 66 0)
+            </label>
+            <button type="submit" class="btn btn-primary">Save Hardware Settings</button>
+          </form>
+        </section>
+
+        <section class="panel">
+          <h2>Hardware Test Panel</h2>
+          <p class="muted">Verify generic printer, GRA QR, cutter, and cash drawer pinout.</p>
+          <div class="test-btn-grid">
+            <button type="button" class="btn btn-ghost" data-hw-test="test-print">Test Print (GHS + Act 1151)</button>
+            <button type="button" class="btn btn-ghost" data-hw-test="test-qr">Test GRA QR</button>
+            <button type="button" class="btn btn-ghost" data-hw-test="test-cut">Test Auto-Cut</button>
+            <button type="button" class="btn btn-ghost" data-hw-test="test-drawer">Test Drawer Kick</button>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- CASH TENDER MODAL -->
+  <dialog id="tender-dialog" aria-labelledby="tender-title">
+    <div class="dialog-head">
+      <h1 id="tender-title">Cash Tender</h1>
+      <button type="button" class="btn btn-ghost btn-sm" id="tender-cancel-btn">Esc</button>
+    </div>
+    <div class="tender-total-box">
+      <span>Amount Due</span>
+      <strong class="mono" id="tender-due">GHS 0.00</strong>
+    </div>
+    <div class="quick-cash" id="quick-cash"></div>
+    <label class="field-label">Cash Received (GHS)
+      <input type="number" step="0.01" min="0" id="tender-received" autofocus />
+    </label>
+    <div class="tender-change-box">
+      <span>Change Due</span>
+      <strong class="mono" id="tender-change">GHS 0.00</strong>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn-primary btn-charge" id="confirm-sale-btn">Complete Sale &amp; Print</button>
+    </div>
+  </dialog>
+
+  <!-- OPEN SHIFT MODAL -->
+  <dialog id="shift-dialog" aria-labelledby="shift-dialog-title">
+    <h1 id="shift-dialog-title">Open Cashier Shift</h1>
+    <label class="field-label">Opening Float (GHS)
+      <input type="number" step="0.01" min="0" id="opening-float-input" value="200.00" autofocus />
+    </label>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn-ghost" id="shift-dialog-cancel">Cancel</button>
+      <button type="button" class="btn btn-primary" id="shift-dialog-confirm">Open Shift</button>
+    </div>
+  </dialog>
+
+  <!-- THERMAL RECEIPT PREVIEW MODAL -->
+  <dialog id="receipt-dialog" aria-labelledby="receipt-dialog-title">
+    <div class="dialog-head">
+      <h1 id="receipt-dialog-title">Thermal Receipt Preview</h1>
+      <button type="button" class="btn btn-ghost btn-sm" id="receipt-close-btn">Esc</button>
+    </div>
+    <div class="receipt-paper" id="receipt-paper"></div>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn-ghost" id="receipt-cancel-btn">Cancel</button>
+      <button type="button" class="btn btn-primary" id="receipt-print-btn" autofocus>Print Receipt (Enter)</button>
+    </div>
+  </dialog>
+
+  <!-- IDLE LOCK PIN MODAL (only shown when locked after idle or manual Lock) -->
+  <dialog id="auth-dialog" aria-labelledby="auth-title" closedby="none">
+    <div class="dialog-head">
+      <h1 id="auth-title">Terminal Locked</h1>
+      <span class="badge badge-gold">Idle Lock</span>
+    </div>
+    <p class="muted" style="margin-block-start: 0;">Enter PIN to resume your session, or sign out to switch cashiers.</p>
+    <label class="field-label">Cashier
+      <select id="auth-cashier-select"></select>
+    </label>
+    <label class="field-label" style="margin-block-start: 0.65rem;">PIN
+      <input type="password" inputmode="numeric" id="auth-pin-input" placeholder="Enter PIN" autocomplete="off" autofocus />
+    </label>
+    <div class="auth-error" id="auth-error" aria-live="assertive"></div>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn-ghost" id="auth-signout-btn">Sign Out</button>
+      <button type="button" class="btn btn-primary" id="auth-login-btn">Unlock</button>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" popover="manual" role="status" aria-live="polite"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

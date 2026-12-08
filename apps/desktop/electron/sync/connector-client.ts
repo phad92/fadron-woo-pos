@@ -1,0 +1,108 @@
+import crypto from 'node:crypto';
+import type {
+  BootstrapResponse,
+  CashierDto,
+  CreatePosOrderRequest,
+  CreatePosOrderResponse,
+  ProductChangeDto,
+  RefundChangeDto,
+} from '@woopos/contracts';
+
+export interface ConnectorClientConfig {
+  baseUrl: string;
+  terminalId: string;
+  hmacSecret: string;
+  timeoutMs?: number;
+}
+
+export class ConnectorHttpError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly route: string,
+    public readonly bodyText: string,
+  ) {
+    super(`Connector HTTP ${status} on ${route}: ${bodyText.slice(0, 200)}`);
+    this.name = 'ConnectorHttpError';
+  }
+}
+
+/**
+ * Signed HMAC-SHA256 client for the WooPOS Connector WordPress REST API (/wp-json/woopos/v1/*).
+ */
+export class ConnectorClient {
+  private readonly baseUrl: string;
+  private readonly timeoutMs: number;
+
+  constructor(private readonly config: ConnectorClientConfig) {
+    this.baseUrl = config.baseUrl.replace(/\/+$/, '');
+    this.timeoutMs = config.timeoutMs ?? 10_000;
+  }
+
+  async bootstrap(): Promise<BootstrapResponse> {
+    return this.request<BootstrapResponse>('GET', '/woopos/v1/bootstrap');
+  }
+
+  async getCashiers(): Promise<{ cashiers: CashierDto[]; serverTime: string }> {
+    return this.request<{ cashiers: CashierDto[]; serverTime: string }>('GET', '/woopos/v1/cashiers');
+  }
+
+  async getProductChanges(cursor: string): Promise<{ products: ProductChangeDto[]; nextCursor: string }> {
+    const qs = new URLSearchParams({ cursor }).toString();
+    return this.request<{ products: ProductChangeDto[]; nextCursor: string }>(
+      'GET',
+      '/woopos/v1/products/changes',
+      undefined,
+      qs,
+    );
+  }
+
+  async createOrder(payload: CreatePosOrderRequest): Promise<CreatePosOrderResponse> {
+    return this.request<CreatePosOrderResponse>('POST', '/woopos/v1/orders', payload);
+  }
+
+  async getOrderBySaleId(saleId: string): Promise<{ saleId: string; wcOrderId: number; wcTotalMinor: number }> {
+    return this.request('GET', `/woopos/v1/orders/by-sale/${encodeURIComponent(saleId)}`);
+  }
+
+  async getRefundChanges(cursor: string): Promise<{ refunds: RefundChangeDto[]; nextCursor: string }> {
+    const qs = new URLSearchParams({ cursor }).toString();
+    return this.request('GET', '/woopos/v1/refunds/changes', undefined, qs);
+  }
+
+  private async request<T>(method: 'GET' | 'POST', route: string, payload?: unknown, query?: string): Promise<T> {
+    const body = payload === undefined ? '' : JSON.stringify(payload);
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const canonical = [timestamp, method, route, body].join('.');
+    const signature = crypto
+      .createHmac('sha256', this.config.hmacSecret)
+      .update(canonical)
+      .digest('hex');
+
+    const url = `${this.baseUrl}/wp-json${route}${query ? `?${query}` : ''}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+
+    try {
+      const res = await fetch(url, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-WooPOS-Terminal': this.config.terminalId,
+          'X-WooPOS-Timestamp': timestamp,
+          'X-WooPOS-Signature': signature,
+        },
+        body: payload === undefined ? undefined : body,
+        signal: controller.signal,
+      });
+
+      const text = await res.text();
+      if (!res.ok) {
+        throw new ConnectorHttpError(res.status, route, text);
+      }
+
+      return JSON.parse(text) as T;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}

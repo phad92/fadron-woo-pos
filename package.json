@@ -1,0 +1,19 @@
+{
+  "name": "woopos",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Custom WooCommerce POS — Client-PC Desktop + WooPOS Connector WordPress Plugin",
+  "scripts": {
+    "build": "pnpm -r --if-present build",
+    "test": "pnpm -r --if-present test",
+    "typecheck": "pnpm -r --if-present typecheck"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.0",
+    "@types/node": "^22.13.0"
+  },
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=9.0.0"
+  }
+}
