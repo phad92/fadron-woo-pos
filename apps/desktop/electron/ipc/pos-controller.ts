@@ -27,11 +27,12 @@ import type { GraFiscalService } from '../sync/gra-evat.js';
 export interface CartItemInput {
   wcProductId: number;
   variationId: number;
-  sku: string;
-  name: string;
   quantity: number;
-  unitPriceMinor: number;
   discountMinor?: number;
+  // Untrusted caller fields (ignored during authoritative resolution):
+  sku?: string;
+  name?: string;
+  unitPriceMinor?: number;
   taxClass?: string;
 }
 
@@ -170,17 +171,74 @@ export class PosController {
       throw new Error('Cannot complete sale with empty cart');
     }
 
+    // 1. Verify active shift ownership and open status.
+    const shiftRow = this.db
+      .prepare('SELECT id, terminal_id, cashier_id, closed_at FROM local_shifts WHERE id = ?')
+      .get(input.shiftId) as
+      | { id: string; terminal_id: string; cashier_id: string; closed_at: string | null }
+      | undefined;
+    if (!shiftRow || shiftRow.closed_at !== null) {
+      throw new Error('Active open shift is required to complete a sale');
+    }
+    if (shiftRow.cashier_id !== input.cashierId || shiftRow.terminal_id !== input.terminalId) {
+      throw new Error('Shift does not belong to the authenticated cashier/terminal');
+    }
+
+    // 2. Resolve authoritative product attributes from trusted local_products table.
+    const lookupProduct = this.db.prepare(
+      'SELECT wc_product_id, variation_id, sku, name, price_minor, tax_class, status FROM local_products WHERE wc_product_id = ? AND variation_id = ?',
+    );
+    const resolvedItems = input.items.map((item) => {
+      if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
+        throw new RangeError(`Invalid item quantity: ${item.quantity}`);
+      }
+      const discountMinor = item.discountMinor ?? 0;
+      if (!Number.isInteger(discountMinor) || discountMinor < 0) {
+        throw new RangeError(`Invalid discountMinor: ${discountMinor}`);
+      }
+
+      const row = lookupProduct.get(item.wcProductId, item.variationId ?? 0) as
+        | {
+            wc_product_id: number;
+            variation_id: number;
+            sku: string;
+            name: string;
+            price_minor: number;
+            tax_class: string;
+            status: string;
+          }
+        | undefined;
+
+      if (!row) {
+        throw new Error(`Product (${item.wcProductId}, ${item.variationId ?? 0}) not found in local catalogue`);
+      }
+      if (row.status !== 'publish') {
+        throw new Error(`Product "${row.name}" is not sellable (status: ${row.status})`);
+      }
+
+      return {
+        wcProductId: row.wc_product_id,
+        variationId: row.variation_id,
+        sku: row.sku,
+        name: row.name,
+        quantity: item.quantity,
+        unitPriceMinor: row.price_minor,
+        discountMinor,
+        taxClass: normalizeTaxClass(row.tax_class),
+      };
+    });
+
     const basket = calculateBasketTax(
-      input.items.map((item) => ({
+      resolvedItems.map((item) => ({
         unitPriceMinor: item.unitPriceMinor,
         quantity: item.quantity,
-        discountMinor: item.discountMinor ?? 0,
-        taxClass: normalizeTaxClass(item.taxClass),
+        discountMinor: item.discountMinor,
+        taxClass: item.taxClass,
       })),
       input.pricesIncludeTax,
     );
 
-    if (input.receivedMinor < basket.totalMinor) {
+    if (!Number.isInteger(input.receivedMinor) || input.receivedMinor < basket.totalMinor) {
       throw new Error(
         `Insufficient cash tender: received ${input.receivedMinor}, total ${basket.totalMinor}`,
       );
@@ -192,7 +250,7 @@ export class PosController {
     const receiptNumber = `POS-${String(coords.receiptSeq).padStart(6, '0')}`;
     const createdAt = new Date().toISOString();
 
-    const linePayloads: OrderLineItemPayload[] = input.items.map((item, idx) => {
+    const linePayloads: OrderLineItemPayload[] = resolvedItems.map((item, idx) => {
       const taxLine = basket.lines[idx];
       return {
         wcProductId: item.wcProductId,

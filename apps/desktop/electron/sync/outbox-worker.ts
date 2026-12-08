@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { CreatePosOrderRequest, OrderLineItemPayload } from '@woopos/contracts';
 import type { SqlitePosRepository } from '../../local-db/sqlite-repository.js';
@@ -61,17 +62,38 @@ export class OutboxWorker {
             items: OrderLineItemPayload[];
           };
           const sale = this.repo.listSales().find((s) => s.id === payload.saleId);
-          if (sale) {
-            const res = await this.graClient.submitInvoice(
-              sale,
-              payload.items,
-              payload.buyerName,
-              payload.buyerTin,
-            );
+          if (!sale) {
+            // Quarantine orphan GRA_INVOICE instead of falsely marking it SYNCED.
+            this.db.prepare("UPDATE outbox_events SET status = 'QUARANTINED' WHERE id = ?").run(id);
             this.db
-              .prepare("UPDATE local_sales SET fiscal_status = 'SIGNED', fiscal_sdc_id = ?, fiscal_qr = ? WHERE id = ?")
-              .run(res.sdcId, res.qrPayload, sale.id);
+              .prepare(
+                `INSERT INTO fiscal_audit_logs (id, sale_id, event_type, error_message, created_at)
+                 VALUES (?, ?, 'ORPHAN_QUARANTINED', ?, ?)`,
+              )
+              .run(
+                crypto.randomUUID(),
+                payload.saleId,
+                'Missing local_sales record for queued GRA_INVOICE',
+                new Date(nowMs).toISOString(),
+              );
+            failed++;
+            continue;
           }
+          const res = await this.graClient.submitInvoice(
+            sale,
+            payload.items,
+            payload.buyerName,
+            payload.buyerTin,
+          );
+          this.db
+            .prepare("UPDATE local_sales SET fiscal_status = 'SIGNED', fiscal_sdc_id = ?, fiscal_qr = ? WHERE id = ?")
+            .run(res.sdcId, res.qrPayload, sale.id);
+          this.db
+            .prepare(
+              `INSERT INTO fiscal_audit_logs (id, sale_id, event_type, sdc_id, qr_payload, created_at)
+               VALUES (?, ?, 'SIGNED', ?, ?, ?)`,
+            )
+            .run(crypto.randomUUID(), sale.id, res.sdcId, res.qrPayload, new Date(nowMs).toISOString());
           this.db.prepare("UPDATE outbox_events SET status = 'SYNCED' WHERE id = ?").run(id);
           synced++;
         } else {

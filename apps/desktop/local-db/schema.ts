@@ -131,6 +131,18 @@ CREATE TABLE IF NOT EXISTS local_audit_logs (
   created_at TEXT NOT NULL,
   sync_status TEXT NOT NULL DEFAULT 'PENDING'
 );
+
+CREATE TABLE IF NOT EXISTS fiscal_audit_logs (
+  id TEXT PRIMARY KEY,
+  sale_id TEXT NOT NULL,
+  event_type TEXT NOT NULL,
+  sdc_id TEXT DEFAULT NULL,
+  qr_payload TEXT DEFAULT NULL,
+  error_message TEXT DEFAULT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_fiscal_audit_sale ON fiscal_audit_logs (sale_id);
 `;
 
 /**

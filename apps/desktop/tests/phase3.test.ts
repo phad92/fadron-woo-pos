@@ -113,6 +113,24 @@ describe('Phase 3: Hardware, GRA E-VAT & PosController', () => {
     const printer = new MemoryPrinterTransport();
     const gra = new GraFiscalService(db, new StubGraEvatClient(false));
     const ctrl = new PosController(db, repo, gra, printer, () => DEFAULT_SETTINGS);
+    repo.upsertProducts(
+      [
+        {
+          wcProductId: 97,
+          variationId: 0,
+          sku: 'PIG-01',
+          barcode: '6031234567890',
+          name: 'Wood piggy bank',
+          priceMinor: 12000,
+          taxClass: 'standard',
+          manageStock: true,
+          stockQuantity: 10,
+          status: 'publish',
+          updatedAt: '2026-12-08T17:00:00Z',
+        },
+      ],
+      'v1',
+    );
 
     const shiftId = ctrl.openShift('till-1', 'cashier-1', 50000);
     const res = await ctrl.completeCashSale({
@@ -171,6 +189,24 @@ describe('Phase 3: Hardware, GRA E-VAT & PosController', () => {
     const printer = new MemoryPrinterTransport();
     const gra = new GraFiscalService(db, new StubGraEvatClient(true));
     const ctrl = new PosController(db, repo, gra, printer, () => DEFAULT_SETTINGS);
+    repo.upsertProducts(
+      [
+        {
+          wcProductId: 97,
+          variationId: 0,
+          sku: 'PIG-01',
+          barcode: '6031234567890',
+          name: 'Wood piggy bank',
+          priceMinor: 12000,
+          taxClass: 'standard',
+          manageStock: true,
+          stockQuantity: 10,
+          status: 'publish',
+          updatedAt: '2026-12-08T17:00:00Z',
+        },
+      ],
+      'v1',
+    );
 
     const shiftId = ctrl.openShift('till-1', 'cashier-1', 0);
     const res = await ctrl.completeCashSale({

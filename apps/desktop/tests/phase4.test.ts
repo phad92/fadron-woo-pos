@@ -13,6 +13,9 @@ import { GraFiscalService, StubGraEvatClient } from '../electron/sync/gra-evat.j
 import { PosController } from '../electron/ipc/pos-controller.js';
 import { ConnectorClient } from '../electron/sync/connector-client.js';
 import { OutboxWorker } from '../electron/sync/outbox-worker.js';
+import { InMemoryTestProtector } from '../electron/security/dpapi.js';
+import { MonotonicClockGuard } from '../electron/security/monotonic-clock.js';
+import { deriveOfflinePinVerifier, OfflineAuthService } from '../electron/security/offline-auth.js';
 import { createPosUiServer } from '../electron/ui-server.js';
 
 function makeTempDir(): string {
@@ -37,6 +40,24 @@ describe('Phase 4: Outbox Worker, Backup & POS UI Server', () => {
     const graClient = new StubGraEvatClient(false);
     const gra = new GraFiscalService(db, graClient);
     const ctrl = new PosController(db, repo, gra, printer, () => DEFAULT_SETTINGS);
+    repo.upsertProducts(
+      [
+        {
+          wcProductId: 97,
+          variationId: 0,
+          sku: 'PIG-01',
+          barcode: '6031234567890',
+          name: 'Piggy',
+          priceMinor: 12000,
+          taxClass: 'standard',
+          manageStock: true,
+          stockQuantity: 10,
+          status: 'publish',
+          updatedAt: '2026-12-08T17:00:00Z',
+        },
+      ],
+      'v1',
+    );
 
     const shiftId = ctrl.openShift('till-1', 'cashier-1', 0);
     const { sale } = await ctrl.completeCashSale({
@@ -133,12 +154,52 @@ describe('Phase 4: Outbox Worker, Backup & POS UI Server', () => {
     const printer = new MemoryPrinterTransport();
     const gra = new GraFiscalService(db, new StubGraEvatClient(false));
     const ctrl = new PosController(db, repo, gra, printer, () => DEFAULT_SETTINGS);
+    repo.upsertProducts(
+      [
+        {
+          wcProductId: 97,
+          variationId: 0,
+          sku: 'PIG-01',
+          barcode: '6031234567890',
+          name: 'Piggy',
+          priceMinor: 12000,
+          taxClass: 'standard',
+          manageStock: true,
+          stockQuantity: 10,
+          status: 'publish',
+          updatedAt: '2026-12-08T17:00:00Z',
+        },
+      ],
+      'v1',
+    );
+    const terminalSecret = 'test-secret';
+    const clock = new MonotonicClockGuard(repo, new InMemoryTestProtector());
+    const authService = new OfflineAuthService(db, clock, terminalSecret);
+    repo.upsertCashiers(
+      [
+        {
+          id: 'cashier-1',
+          name: 'Ama Mensah',
+          surname: 'Mensah',
+          othernames: 'Ama',
+          phone: '0240000001',
+          role: 'cashier',
+          status: 'active',
+          offlineVerifier: deriveOfflinePinVerifier('1234', 's1', terminalSecret),
+          salt: 's1',
+          expiresAt: new Date(Date.now() + 48 * 3600 * 1000).toISOString(),
+        },
+      ],
+      new Date().toISOString(),
+    );
     let settings = { ...DEFAULT_SETTINGS };
 
     const uiServer = createPosUiServer({
       db,
       repo,
       controller: ctrl,
+      authService,
+      terminalSecret,
       uiDir: path.resolve('src/ui'),
       getPrinterSettings: () => settings,
       updatePrinterSettings: (next) => {
@@ -157,6 +218,13 @@ describe('Phase 4: Outbox Worker, Backup & POS UI Server', () => {
       const html = await htmlRes.text();
       assert.ok(html.includes('WooPOS'));
 
+      const loginRes = await fetch(`${base}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cashierId: 'cashier-1', pin: '1234' }),
+      });
+      assert.equal(loginRes.status, 200);
+
       const shiftRes = await fetch(`${base}/api/shifts/open`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -169,7 +237,7 @@ describe('Phase 4: Outbox Worker, Backup & POS UI Server', () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           receivedMinor: 12000,
-          items: [{ wcProductId: 97, variationId: 0, sku: 'PIG-01', name: 'Piggy', quantity: 1, unitPriceMinor: 12000 }],
+          items: [{ wcProductId: 97, variationId: 0, quantity: 1 }],
         }),
       });
       assert.equal(saleRes.status, 201);

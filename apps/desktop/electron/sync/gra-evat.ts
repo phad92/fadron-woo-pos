@@ -106,7 +106,8 @@ export class StubGraEvatClient implements GraEvatClient {
 }
 
 /**
- * Manages online GRA E-VAT signing and durable offline queue fallback in SQLite.
+ * Manages online GRA E-VAT signing and durable offline queue fallback in SQLite,
+ * recording an immutable fiscal_audit_logs trail for every transition.
  */
 export class GraFiscalService {
   constructor(
@@ -114,12 +115,34 @@ export class GraFiscalService {
     private readonly client: GraEvatClient,
   ) {}
 
+  private recordFiscalAudit(
+    saleId: string,
+    eventType: 'ATTEMPT' | 'SIGNED' | 'OFFLINE_QUEUED' | 'ORPHAN_QUARANTINED' | 'CREDIT_NOTE',
+    details: { sdcId?: string; qrPayload?: string; errorMessage?: string } = {},
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO fiscal_audit_logs (id, sale_id, event_type, sdc_id, qr_payload, error_message, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        crypto.randomUUID(),
+        saleId,
+        eventType,
+        details.sdcId ?? null,
+        details.qrPayload ?? null,
+        details.errorMessage ?? null,
+        new Date().toISOString(),
+      );
+  }
+
   async fiscalizeSale(
     sale: LocalSaleRecord,
     items: OrderLineItemPayload[],
     buyerName?: string,
     buyerTin?: string,
   ): Promise<LocalSaleRecord> {
+    this.recordFiscalAudit(sale.id, 'ATTEMPT');
     try {
       const res = await this.client.submitInvoice(sale, items, buyerName, buyerTin);
       this.db
@@ -130,13 +153,19 @@ export class GraFiscalService {
         )
         .run(res.sdcId, res.qrPayload, sale.id);
 
+      this.recordFiscalAudit(sale.id, 'SIGNED', {
+        sdcId: res.sdcId,
+        qrPayload: res.qrPayload,
+      });
+
       return {
         ...sale,
         fiscalStatus: 'SIGNED',
         fiscalSdcId: res.sdcId,
         fiscalQr: res.qrPayload,
       };
-    } catch {
+    } catch (err) {
+      const errorMessage = err instanceof Error ? err.message : 'Unknown GRA E-VAT error';
       // Queue for offline retry within GRA allowance without blocking the cash sale.
       const now = new Date().toISOString();
       this.db
@@ -151,6 +180,7 @@ export class GraFiscalService {
           now,
           now,
         );
+      this.recordFiscalAudit(sale.id, 'OFFLINE_QUEUED', { errorMessage });
       return sale;
     }
   }
