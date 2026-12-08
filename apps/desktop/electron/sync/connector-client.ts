@@ -38,17 +38,21 @@ export class ConnectorClient {
     this.timeoutMs = config.timeoutMs ?? 10_000;
   }
 
-  async bootstrap(): Promise<BootstrapResponse> {
-    return this.request<BootstrapResponse>('GET', '/woopos/v1/bootstrap');
+  async bootstrap(page = 1): Promise<BootstrapResponse> {
+    const qs = page > 1 ? new URLSearchParams({ page: String(page) }).toString() : undefined;
+    return this.request<BootstrapResponse>('GET', '/woopos/v1/bootstrap', undefined, qs);
   }
 
   async getCashiers(): Promise<{ cashiers: CashierDto[]; serverTime: string }> {
     return this.request<{ cashiers: CashierDto[]; serverTime: string }>('GET', '/woopos/v1/cashiers');
   }
 
-  async getProductChanges(cursor: string): Promise<{ products: ProductChangeDto[]; nextCursor: string }> {
-    const qs = new URLSearchParams({ cursor }).toString();
-    return this.request<{ products: ProductChangeDto[]; nextCursor: string }>(
+  async getProductChanges(
+    cursor: string,
+    page = 1,
+  ): Promise<{ products: ProductChangeDto[]; nextCursor: string; hasMore?: boolean; nextPage?: number }> {
+    const qs = new URLSearchParams({ cursor, page: String(page) }).toString();
+    return this.request<{ products: ProductChangeDto[]; nextCursor: string; hasMore?: boolean; nextPage?: number }>(
       'GET',
       '/woopos/v1/products/changes',
       undefined,

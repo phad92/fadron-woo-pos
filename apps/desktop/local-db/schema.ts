@@ -48,6 +48,10 @@ CREATE TABLE IF NOT EXISTS local_shifts (
   sync_status TEXT NOT NULL DEFAULT 'PENDING'
 );
 
+CREATE UNIQUE INDEX IF NOT EXISTS idx_one_open_shift_per_terminal
+  ON local_shifts (terminal_id)
+  WHERE closed_at IS NULL;
+
 CREATE TABLE IF NOT EXISTS local_sales (
   id TEXT PRIMARY KEY,
   shift_id TEXT NOT NULL,
@@ -143,6 +147,13 @@ CREATE TABLE IF NOT EXISTS fiscal_audit_logs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_fiscal_audit_sale ON fiscal_audit_logs (sale_id);
+
+CREATE TABLE IF NOT EXISTS processed_refunds (
+  wc_refund_id INTEGER PRIMARY KEY,
+  sale_id TEXT NOT NULL,
+  sdc_id TEXT NOT NULL,
+  processed_at TEXT NOT NULL
+);
 `;
 
 /**

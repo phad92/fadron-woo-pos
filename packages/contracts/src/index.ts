@@ -40,6 +40,8 @@ export interface BootstrapResponse {
   cashiers: CashierDto[];
   products: ProductChangeDto[];
   nextCursor: string;
+  hasMore?: boolean;
+  nextPage?: number;
 }
 
 export interface OrderLineItemPayload {

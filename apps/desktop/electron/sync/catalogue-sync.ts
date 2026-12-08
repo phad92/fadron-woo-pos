@@ -26,28 +26,64 @@ export class CatalogueSyncService {
     const existingCursor = this.repo.getSyncCursor(PRODUCTS_CURSOR_STREAM);
 
     if (!existingCursor) {
-      const boot = await this.client.bootstrap();
-      this.clockGuard.syncFromServerTime(boot.serverTime);
-      this.repo.upsertProducts(boot.products, boot.nextCursor);
-      if (boot.cashiers.length > 0) {
-        this.repo.upsertCashiers(boot.cashiers, boot.serverTime);
+      let page = 1;
+      let totalProducts = 0;
+      let totalCashiers = 0;
+      let serverTime = new Date().toISOString();
+      let nextCursor = serverTime;
+
+      while (true) {
+        const boot = await this.client.bootstrap(page);
+        serverTime = boot.serverTime;
+        nextCursor = boot.nextCursor;
+        if (page === 1) {
+          this.clockGuard.syncFromServerTime(boot.serverTime);
+          this.repo.setSetting('store_currency', boot.currency);
+          this.repo.setSetting('prices_include_tax', String(boot.pricesIncludeTax));
+        }
+        if (boot.products.length > 0) {
+          this.repo.upsertProducts(boot.products, boot.nextCursor);
+          totalProducts += boot.products.length;
+        }
+        if (boot.cashiers.length > 0) {
+          this.repo.upsertCashiers(boot.cashiers, boot.serverTime);
+          totalCashiers += boot.cashiers.length;
+        }
+        if (!boot.hasMore) {
+          break;
+        }
+        page = boot.nextPage ?? page + 1;
       }
-      this.repo.setSyncCursor(PRODUCTS_CURSOR_STREAM, boot.nextCursor, boot.serverTime);
-      this.repo.setSetting('store_currency', boot.currency);
-      this.repo.setSetting('prices_include_tax', String(boot.pricesIncludeTax));
+
+      this.repo.setSyncCursor(PRODUCTS_CURSOR_STREAM, nextCursor, serverTime);
 
       return {
         mode: 'bootstrap',
-        productsUpserted: boot.products.length,
-        cashiersSynced: boot.cashiers.length,
-        nextCursor: boot.nextCursor,
+        productsUpserted: totalProducts,
+        cashiersSynced: totalCashiers,
+        nextCursor,
       };
     }
 
-    const changes = await this.client.getProductChanges(existingCursor);
+    let page = 1;
+    let totalProducts = 0;
+    let nextCursor = existingCursor;
     const nowIso = new Date().toISOString();
-    this.repo.upsertProducts(changes.products, changes.nextCursor);
-    this.repo.setSyncCursor(PRODUCTS_CURSOR_STREAM, changes.nextCursor, nowIso);
+
+    while (true) {
+      const changes = await this.client.getProductChanges(existingCursor, page);
+      nextCursor = changes.nextCursor;
+      if (changes.products.length > 0) {
+        this.repo.upsertProducts(changes.products, changes.nextCursor);
+        totalProducts += changes.products.length;
+      }
+      if (!changes.hasMore) {
+        break;
+      }
+      page = changes.nextPage ?? page + 1;
+    }
+
+    this.repo.setSyncCursor(PRODUCTS_CURSOR_STREAM, nextCursor, nowIso);
 
     const cashierRes = await this.client.getCashiers();
     this.clockGuard.syncFromServerTime(cashierRes.serverTime);
@@ -57,9 +93,9 @@ export class CatalogueSyncService {
 
     return {
       mode: 'incremental',
-      productsUpserted: changes.products.length,
+      productsUpserted: totalProducts,
       cashiersSynced: cashierRes.cashiers.length,
-      nextCursor: changes.nextCursor,
+      nextCursor,
     };
   }
 }

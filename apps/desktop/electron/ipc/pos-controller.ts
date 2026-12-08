@@ -50,6 +50,8 @@ export interface CompleteSaleInput {
 export interface CompleteSaleResult {
   sale: LocalSaleRecord;
   changeMinor: number;
+  printStatus: 'PRINTED' | 'FAILED';
+  printError?: string;
 }
 
 export interface ShiftZReport {
@@ -91,6 +93,13 @@ export class PosController {
   }
 
   openShift(terminalId: string, cashierId: string, openingFloatMinor: number): string {
+    const existing = this.db
+      .prepare('SELECT id FROM local_shifts WHERE terminal_id = ? AND closed_at IS NULL LIMIT 1')
+      .get(terminalId) as { id: string } | undefined;
+    if (existing) {
+      throw new Error(`Terminal ${terminalId} already has an open shift (${existing.id})`);
+    }
+
     const shiftId = crypto.randomUUID();
     const openedAt = new Date().toISOString();
     this.db
@@ -109,13 +118,17 @@ export class PosController {
       throw new RangeError('Cash paid out amount must be a positive integer in minor units');
     }
 
-    this.db
+    const res = this.db
       .prepare(
         `UPDATE local_shifts
          SET cash_paid_out_minor = cash_paid_out_minor + ?
          WHERE id = ? AND closed_at IS NULL`,
       )
       .run(amountMinor, shiftId);
+
+    if (res.changes !== 1) {
+      throw new Error(`Cannot record cash paid out: open shift ${shiftId} not found`);
+    }
 
     this.repo.appendAuditLog(actorId, 'CASH_PAID_OUT', { shiftId, amountMinor, reference });
   }
@@ -128,23 +141,34 @@ export class PosController {
     if (!shift) {
       throw new Error(`Shift ${shiftId} not found`);
     }
+    if (shift.closed_at !== null) {
+      throw new Error(`Shift ${shiftId} is already closed`);
+    }
 
     const salesAgg = this.db
       .prepare(
-        `SELECT COUNT(*) AS cnt, COALESCE(SUM(total_minor), 0) AS total_sales
-         FROM local_sales WHERE shift_id = ? AND status = 'COMPLETED'`,
+        `SELECT COUNT(DISTINCT s.id) AS cnt, COALESCE(SUM(p.amount_minor), 0) AS total_cash
+         FROM local_sales s
+         JOIN local_payments p ON p.sale_id = s.id
+         WHERE s.shift_id = ? AND s.status = 'COMPLETED' AND p.method = 'CASH'`,
       )
-      .get(shiftId) as { cnt: number; total_sales: number };
+      .get(shiftId) as { cnt: number; total_cash: number };
 
     const openingFloatMinor = Number(shift.opening_float_minor);
     const cashPaidOutMinor = Number(shift.cash_paid_out_minor);
-    const cashSalesMinor = Number(salesAgg.total_sales);
+    const cashSalesMinor = Number(salesAgg.total_cash);
     const expectedCashMinor = openingFloatMinor + cashSalesMinor - cashPaidOutMinor;
     const varianceMinor = closingCashMinor - expectedCashMinor;
 
-    this.db
-      .prepare("UPDATE local_shifts SET closing_cash_minor = ?, closed_at = ?, sync_status = 'PENDING' WHERE id = ?")
+    const updateRes = this.db
+      .prepare(
+        "UPDATE local_shifts SET closing_cash_minor = ?, closed_at = ?, sync_status = 'PENDING' WHERE id = ? AND closed_at IS NULL",
+      )
       .run(closingCashMinor, new Date().toISOString(), shiftId);
+
+    if (updateRes.changes !== 1) {
+      throw new Error(`Shift ${shiftId} is already closed`);
+    }
 
     this.repo.appendAuditLog(cashierId, 'SHIFT_CLOSE', {
       shiftId,
@@ -326,21 +350,33 @@ export class PosController {
       input.buyerTin,
     );
 
-    // 3. Print thermal receipt and kick cash drawer.
+    // 3. Print thermal receipt and kick cash drawer without failing the committed sale.
     const settings = this.getPrinterSettings();
-    const escpos = buildEscPosReceipt(settings, {
-      sale: fiscalizedSale,
-      items: linePayloads,
-      receivedMinor: input.receivedMinor,
-      changeMinor,
-      buyerName: input.buyerName,
-      buyerTin: input.buyerTin,
-      isReprint: false,
-      kickDrawer: true,
-    });
-    await this.printer.sendRaw(settings.printerName, escpos);
+    let printStatus: 'PRINTED' | 'FAILED' = 'PRINTED';
+    let printError: string | undefined;
+    try {
+      const escpos = buildEscPosReceipt(settings, {
+        sale: fiscalizedSale,
+        items: linePayloads,
+        receivedMinor: input.receivedMinor,
+        changeMinor,
+        buyerName: input.buyerName,
+        buyerTin: input.buyerTin,
+        isReprint: false,
+        kickDrawer: true,
+      });
+      await this.printer.sendRaw(settings.printerName, escpos);
+    } catch (err) {
+      printStatus = 'FAILED';
+      printError = err instanceof Error ? err.message : 'Printer error';
+      this.repo.appendAuditLog(input.cashierId, 'PRINT_FAILED', {
+        saleId: fiscalizedSale.id,
+        receiptNumber: fiscalizedSale.receiptNumber,
+        error: printError,
+      });
+    }
 
-    return { sale: fiscalizedSale, changeMinor };
+    return { sale: fiscalizedSale, changeMinor, printStatus, printError };
   }
 
   async reprintReceipt(saleId: string, actorId: string): Promise<void> {

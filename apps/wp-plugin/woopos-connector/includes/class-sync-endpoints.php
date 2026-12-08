@@ -45,15 +45,19 @@ class WooPOS_Sync_Endpoints
         ]);
     }
 
-    public static function bootstrap(): WP_REST_Response
+    public static function bootstrap(WP_REST_Request $request): WP_REST_Response
     {
+        $page = max(1, (int) ($request->get_param('page') ?: 1));
+        $result = self::query_products('1970-01-01T00:00:00Z', $page);
         return new WP_REST_Response([
             'currency' => get_woocommerce_currency(),
             'pricesIncludeTax' => wc_prices_include_tax(),
             'serverTime' => gmdate('c'),
-            'cashiers' => self::query_cashiers(),
-            'products' => self::query_products('1970-01-01T00:00:00Z'),
+            'cashiers' => $page === 1 ? self::query_cashiers() : [],
+            'products' => $result['products'],
             'nextCursor' => gmdate('c'),
+            'hasMore' => $result['hasMore'],
+            'nextPage' => $page + 1,
         ], 200);
     }
 
@@ -68,9 +72,13 @@ class WooPOS_Sync_Endpoints
     public static function product_changes(WP_REST_Request $request): WP_REST_Response
     {
         $cursor = sanitize_text_field((string) ($request->get_param('cursor') ?: '1970-01-01T00:00:00Z'));
+        $page = max(1, (int) ($request->get_param('page') ?: 1));
+        $result = self::query_products($cursor, $page);
         return new WP_REST_Response([
-            'products' => self::query_products($cursor),
+            'products' => $result['products'],
             'nextCursor' => gmdate('c'),
+            'hasMore' => $result['hasMore'],
+            'nextPage' => $page + 1,
         ], 200);
     }
 
@@ -177,12 +185,13 @@ class WooPOS_Sync_Endpoints
         return $out;
     }
 
-    private static function query_products(string $cursor): array
+    private static function query_products(string $cursor, int $page = 1, int $per_page = 100): array
     {
         $products = wc_get_products([
-            'limit' => 200,
+            'limit' => $per_page,
+            'page' => $page,
             'date_modified' => '>' . strtotime($cursor),
-            'status' => ['publish', 'draft'],
+            'status' => ['publish', 'draft', 'pending', 'private', 'trash'],
         ]);
 
         $out = [];
@@ -201,7 +210,10 @@ class WooPOS_Sync_Endpoints
             $out[] = self::format_product_dto($product, $product->get_id(), 0);
         }
 
-        return $out;
+        return [
+            'products' => $out,
+            'hasMore' => count($products) === $per_page,
+        ];
     }
 
     private static function format_product_dto(WC_Product $product, int $wc_product_id, int $variation_id): array

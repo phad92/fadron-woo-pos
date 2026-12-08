@@ -535,7 +535,11 @@ document.getElementById('confirm-sale-btn').addEventListener('click', async () =
   state.cart = [];
   document.getElementById('buyer-name').value = '';
   document.getElementById('buyer-tin').value = '';
-  showToast(`Sale ${res.sale.receiptNumber} complete! Change: ${fmt(res.changeMinor)} (${res.sale.fiscalStatus})`);
+  const statusNote =
+    res.printStatus === 'FAILED'
+      ? `PRINT FAILED (${res.printError || 'check printer'}) — use Reprint`
+      : res.sale.fiscalStatus;
+  showToast(`Sale ${res.sale.receiptNumber} saved! Change: ${fmt(res.changeMinor)} (${statusNote})`);
   await refreshState();
   await openReceiptPreview(res.sale.id, false);
 });

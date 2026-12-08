@@ -69,15 +69,13 @@ export function buildNativeQrEscPos(payload: string): Buffer {
 }
 
 /**
- * Raster/bitmap fallback placeholder for printers lacking native GS ( k QR support.
- * Prints a GS v 0 1-bit raster block or readable fallback URL if raster matrix is omitted.
+ * Raster/bitmap fallback is disabled until a real 1-bit QR rasterizer is configured.
+ * Prevents printing an unscannable placeholder on GRA E-VAT fiscal receipts.
  */
-export function buildRasterQrFallback(payload: string, width: number): Buffer {
-  const lines = [
-    centerLine('[GRA E-VAT QR]', width),
-    payload.slice(0, width),
-  ];
-  return Buffer.from(`${lines.join('\n')}\n`, 'ascii');
+export function buildRasterQrFallback(_payload: string, _width: number): Buffer {
+  throw new Error(
+    "Raster QR mode is not yet implemented for scannable GRA E-VAT bitmaps; configure qrMode='native' (GS ( k).",
+  );
 }
 
 export function buildDrawerKickBuffer(pin: DrawerPin): Buffer {
