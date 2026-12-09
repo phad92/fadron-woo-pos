@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS local_products (
   sku TEXT NOT NULL DEFAULT '',
   barcode TEXT NOT NULL DEFAULT '',
   name TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT '',
   image_url TEXT DEFAULT NULL,
   price_minor INTEGER NOT NULL,
   tax_class TEXT NOT NULL DEFAULT 'standard',
@@ -181,6 +182,9 @@ export function openPosDatabase(dbPath: string): DatabaseSync {
   const cols = db.prepare('PRAGMA table_info(local_products)').all() as Array<{ name: string }>;
   if (!cols.some((c) => c.name === 'image_url')) {
     db.exec('ALTER TABLE local_products ADD COLUMN image_url TEXT DEFAULT NULL;');
+  }
+  if (!cols.some((c) => c.name === 'category')) {
+    db.exec("ALTER TABLE local_products ADD COLUMN category TEXT NOT NULL DEFAULT '';");
   }
 
   const cashierCols = db.prepare('PRAGMA table_info(cached_cashiers)').all() as Array<{ name: string }>;

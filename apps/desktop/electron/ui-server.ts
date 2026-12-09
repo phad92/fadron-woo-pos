@@ -351,7 +351,7 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
         const products = opts.repo.searchProducts('', 200);
         const pendingOutbox = await opts.repo.getPendingOutboxCount();
         const pricesIncludeTax = opts.repo.getSetting('prices_include_tax') !== 'false';
-        const lastCatalogueSyncAt = opts.repo.getSyncCursor('products');
+        const lastCatalogueSyncAt = opts.repo.getLastSyncAt('products') ?? opts.repo.getSyncCursor('products');
         const printerName = opts.getPrinterSettings().printerName;
         const shiftState = inspectTerminalShiftState();
         const effectiveActiveShiftId =

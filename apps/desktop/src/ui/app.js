@@ -94,17 +94,48 @@ function computeLineTax(unitPriceMinor, qty, discountMinor = 0) {
   return { net, nhil, getfund, vat, total };
 }
 
+let selectedCategory = 'ALL';
+
+function renderCategoryChips() {
+  const wrap = document.getElementById('category-chips');
+  if (!wrap) return;
+  const cats = Array.from(
+    new Set(state.products.map((p) => (p.category || '').trim()).filter(Boolean)),
+  ).sort((a, b) => a.localeCompare(b));
+
+  const allCats = ['ALL', ...cats];
+  if (selectedCategory !== 'ALL' && !cats.includes(selectedCategory)) {
+    selectedCategory = 'ALL';
+  }
+  wrap.innerHTML = '';
+  for (const cat of allCats) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = cat === selectedCategory ? 'cat-chip is-active' : 'cat-chip';
+    chip.textContent = cat === 'ALL' ? 'All' : cat;
+    chip.addEventListener('click', () => {
+      selectedCategory = cat;
+      renderCategoryChips();
+      renderProducts(document.getElementById('product-search').value);
+    });
+    wrap.appendChild(chip);
+  }
+}
+
 function renderProducts(filter = '') {
   const grid = document.getElementById('product-grid');
   const q = filter.trim().toLowerCase();
-  const list = q
-    ? state.products.filter(
-        (p) =>
-          p.name.toLowerCase().includes(q) ||
-          p.sku.toLowerCase().includes(q) ||
-          p.barcode.toLowerCase().includes(q),
-      )
-    : state.products;
+  const list = state.products.filter((p) => {
+    if (selectedCategory !== 'ALL' && (p.category || '').trim() !== selectedCategory) {
+      return false;
+    }
+    if (!q) return true;
+    return (
+      p.name.toLowerCase().includes(q) ||
+      p.sku.toLowerCase().includes(q) ||
+      p.barcode.toLowerCase().includes(q)
+    );
+  });
 
   if (list.length === 0) {
     grid.innerHTML = '<div class="empty-state">No matching products found.</div>';
@@ -209,7 +240,10 @@ function renderCart() {
           <span class="mono">${item.quantity}</span>
           <button type="button" class="qty-btn" data-op="inc">+</button>
         </div>
-        <div class="mono">${fmt(line.total)}</div>
+        <div class="cart-row-right">
+          <div class="mono">${fmt(line.total)}</div>
+          <button type="button" class="cart-remove-btn" data-op="remove" aria-label="Remove item" title="Remove item">×</button>
+        </div>
       `;
       row.querySelector('.cart-row-name').textContent = item.name;
       row.querySelector('.cart-row-sub').textContent = `${fmt(item.unitPriceMinor)} each`;
@@ -220,6 +254,10 @@ function renderCart() {
       });
       row.querySelector('[data-op="inc"]').addEventListener('click', () => {
         item.quantity += 1;
+        renderCart();
+      });
+      row.querySelector('[data-op="remove"]').addEventListener('click', () => {
+        state.cart.splice(idx, 1);
         renderCart();
       });
       container.appendChild(row);
@@ -242,6 +280,7 @@ async function refreshState() {
   const data = await api('/api/state');
   if (data.csrfToken) state.csrfToken = data.csrfToken;
   state.products = data.products;
+  state.lastCatalogueSyncAt = data.lastCatalogueSyncAt || null;
   state.pricesIncludeTax = data.pricesIncludeTax;
   state.activeShiftId = data.activeShiftId;
   state.recoverableShift = data.recoverableShift || null;
@@ -253,6 +292,24 @@ async function refreshState() {
   document.getElementById('cashier-pill').textContent = state.activeCashier
     ? `${state.activeCashier.name} (${state.activeCashier.role})`
     : 'Cashier: Locked';
+  const sbName = document.getElementById('sidebar-cashier-name');
+  const sbRole = document.getElementById('sidebar-cashier-role');
+  const sbAvatar = document.getElementById('sidebar-avatar');
+  if (sbName && sbRole && sbAvatar) {
+    if (state.activeCashier) {
+      sbName.textContent = state.activeCashier.name;
+      sbRole.textContent = state.activeCashier.role;
+      sbAvatar.textContent = state.activeCashier.name
+        .split(/\s+/)
+        .slice(0, 2)
+        .map((w) => w[0]?.toUpperCase() || '')
+        .join('');
+    } else {
+      sbName.textContent = 'Locked';
+      sbRole.textContent = '—';
+      sbAvatar.textContent = '--';
+    }
+  }
   document.getElementById('outbox-pill').textContent = `Outbox: ${data.pendingOutbox} pending`;
   const lastSyncEl = document.getElementById('last-sync-pill');
   if (lastSyncEl) {
@@ -282,7 +339,9 @@ async function refreshState() {
         ? `Previous shift ${data.recoverableShift.id.slice(0, 8)} is still open (${data.recoverableShift.requiresSupervisorOverride ? 'requires supervisor override' : 'ready to resume'}).`
         : 'No open shift. Open a shift with your starting float to begin selling.';
 
+  renderCategoryChips();
   renderProducts(document.getElementById('product-search').value);
+  renderCatalogPage();
   renderCart();
 
   const loginPage = document.getElementById('login-page');
@@ -435,6 +494,180 @@ document.getElementById('sales-sync-btn')?.addEventListener('click', async () =>
   const res = await api('/api/sync', { method: 'POST' });
   showToast(`Sync complete: ${res.synced ?? 0} outbox items synced.`);
   await loadSales();
+  await refreshState();
+});
+
+let catalogPageSize = 15;
+let catalogPage = 1;
+
+function getVisiblePageNumbers(current, total) {
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, i) => i + 1);
+  }
+  const pages = [1];
+  const start = Math.max(2, current - 1);
+  const end = Math.min(total - 1, current + 1);
+  if (start > 2) pages.push('...');
+  for (let p = start; p <= end; p++) pages.push(p);
+  if (end < total - 1) pages.push('...');
+  pages.push(total);
+  return pages;
+}
+
+function renderCatalogPage() {
+  const tbody = document.getElementById('catalog-tbody');
+  if (!tbody) return;
+
+  const lowStockCount = state.products.filter(
+    (p) => p.manageStock && p.stockQuantity !== null && p.stockQuantity > 0 && p.stockQuantity <= 5,
+  ).length;
+  const outOfStockCount = state.products.filter(
+    (p) => p.manageStock && p.stockQuantity !== null && p.stockQuantity <= 0,
+  ).length;
+
+  document.getElementById('stat-active-products').textContent = String(state.products.length);
+  document.getElementById('stat-low-stock').textContent = String(lowStockCount);
+  document.getElementById('stat-out-of-stock').textContent = String(outOfStockCount);
+
+  const syncEl = document.getElementById('catalog-sync-status');
+  if (syncEl) {
+    if (state.lastCatalogueSyncAt) {
+      const parsed = new Date(state.lastCatalogueSyncAt);
+      syncEl.textContent = Number.isNaN(parsed.getTime())
+        ? `Synced (cursor: ${state.lastCatalogueSyncAt})`
+        : `Last synced: ${parsed.toLocaleString()}`;
+    } else if (state.products.length > 0) {
+      syncEl.textContent = 'Local catalog loaded (click Sync Products to refresh)';
+    } else {
+      syncEl.textContent = 'Not synced with WooCommerce';
+    }
+  }
+
+  const q = (document.getElementById('catalog-search')?.value || '').trim().toLowerCase();
+  const list = q
+    ? state.products.filter(
+        (p) =>
+          p.name.toLowerCase().includes(q) ||
+          p.sku.toLowerCase().includes(q) ||
+          p.barcode.toLowerCase().includes(q) ||
+          (p.category || '').toLowerCase().includes(q),
+      )
+    : state.products;
+
+  const totalPages = Math.max(1, Math.ceil(list.length / catalogPageSize));
+  if (catalogPage > totalPages) catalogPage = totalPages;
+  if (catalogPage < 1) catalogPage = 1;
+
+  const pageInfo = document.getElementById('catalog-page-info');
+  const prevBtn = document.getElementById('catalog-prev-btn');
+  const nextBtn = document.getElementById('catalog-next-btn');
+  const pageNumsEl = document.getElementById('catalog-page-numbers');
+  if (pageInfo) pageInfo.textContent = `Page ${catalogPage} of ${totalPages} (${list.length} items)`;
+  if (prevBtn) prevBtn.disabled = catalogPage <= 1;
+  if (nextBtn) nextBtn.disabled = catalogPage >= totalPages;
+
+  if (pageNumsEl) {
+    pageNumsEl.innerHTML = '';
+    for (const token of getVisiblePageNumbers(catalogPage, totalPages)) {
+      if (token === '...') {
+        const span = document.createElement('span');
+        span.className = 'page-ellipsis muted';
+        span.textContent = '…';
+        pageNumsEl.appendChild(span);
+      } else {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = token === catalogPage ? 'btn btn-primary btn-sm page-num-btn' : 'btn btn-ghost btn-sm page-num-btn';
+        btn.textContent = String(token);
+        btn.addEventListener('click', () => {
+          catalogPage = token;
+          renderCatalogPage();
+        });
+        pageNumsEl.appendChild(btn);
+      }
+    }
+  }
+
+  if (list.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="5" class="empty-state">No matching products in local catalog.</td></tr>';
+    return;
+  }
+
+  const start = (catalogPage - 1) * catalogPageSize;
+  const pageItems = list.slice(start, start + catalogPageSize);
+
+  tbody.innerHTML = '';
+  for (const p of pageItems) {
+    const tr = document.createElement('tr');
+    const stockText =
+      p.stockQuantity === null
+        ? 'Untracked'
+        : p.manageStock && p.stockQuantity <= 0
+          ? 'Out of stock (0)'
+          : p.manageStock && p.stockQuantity <= 5
+            ? `Low (${p.stockQuantity})`
+            : String(p.stockQuantity);
+    const stockClass =
+      p.manageStock && p.stockQuantity !== null && p.stockQuantity <= 0
+        ? 'badge-danger'
+        : p.manageStock && p.stockQuantity !== null && p.stockQuantity <= 5
+          ? 'badge-warn'
+          : 'badge-ok';
+
+    tr.innerHTML = `
+      <td>
+        <div class="catalog-prod-cell">
+          <span class="catalog-avatar"></span>
+          <span class="catalog-prod-name"></span>
+        </div>
+      </td>
+      <td class="mono">
+        <div class="catalog-sku"></div>
+        <div class="catalog-barcode muted"></div>
+      </td>
+      <td class="catalog-cat"></td>
+      <td class="mono">${fmt(p.priceMinor)}</td>
+      <td><span class="badge ${stockClass}">${stockText}</span></td>
+    `;
+    const initials = p.name
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((w) => w[0]?.toUpperCase() || '')
+      .join('');
+    tr.querySelector('.catalog-avatar').textContent = initials || 'P';
+    tr.querySelector('.catalog-prod-name').textContent = p.name;
+    tr.querySelector('.catalog-sku').textContent = p.sku || 'NO-SKU';
+    tr.querySelector('.catalog-barcode').textContent = p.barcode || '—';
+    tr.querySelector('.catalog-cat').textContent = p.category || 'Uncategorized';
+    tbody.appendChild(tr);
+  }
+}
+
+document.getElementById('catalog-search')?.addEventListener('input', () => {
+  catalogPage = 1;
+  renderCatalogPage();
+});
+document.getElementById('catalog-page-size')?.addEventListener('change', (e) => {
+  const val = Number(e.target.value);
+  if (Number.isInteger(val) && val > 0) {
+    catalogPageSize = val;
+    catalogPage = 1;
+    renderCatalogPage();
+  }
+});
+document.getElementById('catalog-prev-btn')?.addEventListener('click', () => {
+  if (catalogPage > 1) {
+    catalogPage -= 1;
+    renderCatalogPage();
+  }
+});
+document.getElementById('catalog-next-btn')?.addEventListener('click', () => {
+  catalogPage += 1;
+  renderCatalogPage();
+});
+document.getElementById('products-sync-btn')?.addEventListener('click', async () => {
+  const res = await api('/api/sync', { method: 'POST' });
+  showToast(`Sync complete: ${res.synced ?? 0} outbox items synced.`);
   await refreshState();
 });
 
@@ -845,6 +1078,7 @@ authPinInput.addEventListener('keydown', (e) => {
 });
 authDialog.addEventListener('cancel', (e) => e.preventDefault());
 document.getElementById('lock-btn').addEventListener('click', lockTerminal);
+document.getElementById('sidebar-lock-btn')?.addEventListener('click', lockTerminal);
 document.getElementById('signout-btn').addEventListener('click', signOutToLoginPage);
 document.getElementById('auth-signout-btn').addEventListener('click', signOutToLoginPage);
 

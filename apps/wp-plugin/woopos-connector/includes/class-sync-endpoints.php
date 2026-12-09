@@ -232,12 +232,22 @@ class WooPOS_Sync_Endpoints
             $barcode = (string) $product->get_global_unique_id();
         }
 
+        $category_name = '';
+        $term_ids = wc_get_product_term_ids($wc_product_id, 'product_cat');
+        if (!empty($term_ids)) {
+            $term = get_term((int) $term_ids[0], 'product_cat');
+            if ($term && !is_wp_error($term)) {
+                $category_name = (string) $term->name;
+            }
+        }
+
         return [
             'wcProductId' => $wc_product_id,
             'variationId' => $variation_id,
             'sku' => $product->get_sku(),
             'barcode' => $barcode,
             'name' => $product->get_name(),
+            'category' => $category_name,
             'imageUrl' => $image_url ?: null,
             'priceMinor' => (int) round((float) $product->get_price() * 100),
             'taxClass' => $product->get_tax_class() ?: 'standard',

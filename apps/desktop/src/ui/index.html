@@ -57,10 +57,26 @@
       <nav class="side-nav">
         <button type="button" class="tab-btn is-active" data-tab="register">Register</button>
         <button type="button" class="tab-btn" data-tab="sales">Sales &amp; Reprints</button>
+        <button type="button" class="tab-btn" data-tab="products">Products</button>
         <button type="button" class="tab-btn" data-tab="shift">Shift &amp; Drawer</button>
         <button type="button" class="tab-btn" data-tab="users">Cashiers</button>
         <button type="button" class="tab-btn" data-tab="hardware">Hardware &amp; Sync</button>
       </nav>
+      <div class="sidebar-footer" id="sidebar-user-card">
+        <div class="sidebar-user-meta">
+          <div class="sidebar-avatar" id="sidebar-avatar">--</div>
+          <div class="sidebar-user-text">
+            <div class="sidebar-user-name" id="sidebar-cashier-name">Locked</div>
+            <div class="sidebar-user-role" id="sidebar-cashier-role">—</div>
+          </div>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm sidebar-lock-icon-btn" id="sidebar-lock-btn" title="Lock Terminal" aria-label="Lock Terminal">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+          </svg>
+        </button>
+      </div>
     </aside>
 
     <!-- REGISTER VIEW -->
@@ -79,6 +95,7 @@
             <span class="badge badge-muted" id="last-sync-pill">Sync: Never</span>
             <button type="button" class="btn btn-ghost" id="clear-search-btn">Clear</button>
           </div>
+          <div class="category-chips" id="category-chips" role="tablist" aria-label="Product categories"></div>
           <div class="product-grid" id="product-grid" aria-live="polite"></div>
         </section>
 
@@ -150,6 +167,74 @@
             </thead>
             <tbody id="sales-tbody"></tbody>
           </table>
+        </div>
+      </section>
+    </main>
+
+    <!-- PRODUCTS CATALOG VIEW -->
+    <main class="view" id="view-products">
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Products</h2>
+            <p class="muted">Your local catalog stays available for offline selling.</p>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="products-sync-btn">Sync Products</button>
+        </div>
+
+        <div class="catalog-stats">
+          <div class="stat-card">
+            <div class="stat-label">Active products</div>
+            <div class="stat-value mono" id="stat-active-products">0</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Low stock (&le; 5)</div>
+            <div class="stat-value mono" id="stat-low-stock">0</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Out of stock</div>
+            <div class="stat-value mono" id="stat-out-of-stock">0</div>
+          </div>
+        </div>
+
+        <div class="reconcile-toolbar">
+          <input type="search" id="catalog-search" class="search-input search-input-sm" placeholder="Search local catalog (name, SKU, barcode, category)..." />
+          <span class="muted" id="catalog-sync-status">Not synced with WooCommerce</span>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Product</th>
+                <th>SKU / Barcode</th>
+                <th>Category</th>
+                <th>Price</th>
+                <th>Stock</th>
+              </tr>
+            </thead>
+            <tbody id="catalog-tbody"></tbody>
+          </table>
+        </div>
+        <div class="pagination-bar" id="catalog-pagination">
+          <div class="pagination-left">
+            <span class="muted" id="catalog-page-info">Page 1 of 1</span>
+            <label class="page-size-label muted">
+              Per page
+              <select id="catalog-page-size" class="page-size-select">
+                <option value="10">10</option>
+                <option value="15" selected>15</option>
+                <option value="25">25</option>
+                <option value="50">50</option>
+                <option value="100">100</option>
+              </select>
+            </label>
+          </div>
+          <div class="panel-actions">
+            <button type="button" class="btn btn-ghost btn-sm" id="catalog-prev-btn">Prev</button>
+            <div class="page-numbers" id="catalog-page-numbers"></div>
+            <button type="button" class="btn btn-ghost btn-sm" id="catalog-next-btn">Next</button>
+          </div>
         </div>
       </section>
     </main>

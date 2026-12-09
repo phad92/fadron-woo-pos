@@ -321,13 +321,14 @@ export class SqlitePosRepository implements PosRepository {
   upsertProducts(products: ProductChangeDto[], catalogueVersion: string): void {
     const stmt = this.db.prepare(
       `INSERT INTO local_products (
-        wc_product_id, variation_id, sku, barcode, name, image_url, price_minor,
+        wc_product_id, variation_id, sku, barcode, name, category, image_url, price_minor,
         tax_class, manage_stock, cached_stock, status, catalogue_version
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(wc_product_id, variation_id) DO UPDATE SET
         sku = excluded.sku,
         barcode = excluded.barcode,
         name = excluded.name,
+        category = excluded.category,
         image_url = excluded.image_url,
         price_minor = excluded.price_minor,
         tax_class = excluded.tax_class,
@@ -346,6 +347,7 @@ export class SqlitePosRepository implements PosRepository {
           p.sku,
           p.barcode,
           p.name,
+          p.category ?? '',
           p.imageUrl ?? null,
           p.priceMinor,
           p.taxClass,
@@ -431,6 +433,13 @@ export class SqlitePosRepository implements PosRepository {
     return row ? row.last_cursor : null;
   }
 
+  getLastSyncAt(streamName: string): string | null {
+    const row = this.db
+      .prepare('SELECT last_success_at FROM sync_cursors WHERE stream_name = ?')
+      .get(streamName) as { last_success_at: string } | undefined;
+    return row ? row.last_success_at : null;
+  }
+
   setSyncCursor(streamName: string, cursor: string, successAtIso: string): void {
     this.db
       .prepare(
@@ -478,6 +487,7 @@ export class SqlitePosRepository implements PosRepository {
       sku: String(r.sku),
       barcode: String(r.barcode),
       name: String(r.name),
+      category: r.category ? String(r.category) : undefined,
       imageUrl: r.image_url ? String(r.image_url) : null,
       priceMinor: Number(r.price_minor),
       taxClass: String(r.tax_class),

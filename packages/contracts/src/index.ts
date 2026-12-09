@@ -24,6 +24,7 @@ export interface ProductChangeDto {
   sku: string;
   barcode: string;
   name: string;
+  category?: string;
   imageUrl?: string | null;
   priceMinor: number;
   taxClass: string;
