@@ -6,3 +6,6 @@
 [2026-12-09T16:20:02.823Z] [WARN] AUTO_SYNC_ERROR {"error":"This operation was aborted"}
 [2026-12-09T16:22:53.540Z] [INFO] SERVER_STARTED {"env":"development","terminalId":"till-1","port":4173,"logFile":"D:\\antigravity\\apps\\woopos\\apps\\desktop\\logs\\woopos-2026-12-09.log"}
 [2026-12-09T16:22:59.737Z] [INFO] AUTO_SYNC_CATALOGUE {"mode":"incremental","productsUpserted":0}
+[2026-12-09T16:28:00.460Z] [INFO] AUTO_SYNC_CATALOGUE {"mode":"incremental","productsUpserted":0}
+[2026-12-09T16:28:45.475Z] [INFO] SERVER_STARTED {"env":"development","terminalId":"till-1","port":4173,"logFile":"D:\\antigravity\\apps\\woopos\\apps\\desktop\\logs\\woopos-2026-12-09.log"}
+[2026-12-09T16:28:53.544Z] [INFO] AUTO_SYNC_CATALOGUE {"mode":"incremental","productsUpserted":0}

@@ -347,10 +347,13 @@ async function refreshState() {
     if (catEl) catEl.value = String(data.syncSettings.catalogueIntervalMin ?? 5);
   }
   if (data.shopSettings) {
+    state.cashierPaidOutLimitMinor = Number(data.shopSettings.cashierPaidOutLimitMinor ?? 5000);
     const snEl = document.getElementById('cfg-shop-name');
     const stEl = document.getElementById('cfg-shop-tin');
+    const plEl = document.getElementById('cfg-paidout-limit');
     if (snEl && data.shopSettings.shopName) snEl.value = data.shopSettings.shopName;
     if (stEl) stEl.value = data.shopSettings.shopTin ?? '';
+    if (plEl) plEl.value = (state.cashierPaidOutLimitMinor / 100).toFixed(2);
   }
   if (data.connectorSettings) {
     const urlEl = document.getElementById('cfg-wp-url');
@@ -1583,16 +1586,25 @@ document.getElementById('refresh-paidouts-btn')?.addEventListener('click', () =>
   loadPaidOuts().catch((err) => showToast(err.message));
 });
 
+function updatePaidOutSupervisorVisibility() {
+  const supBox = document.getElementById('paidout-sup-fields');
+  if (!supBox) return;
+  const amountMinor = Math.round(Number(document.getElementById('paidout-amount-input')?.value || 0) * 100);
+  const limitMinor = Number(state.cashierPaidOutLimitMinor ?? 5000);
+  const isSup = state.activeCashier?.role === 'supervisor' || state.activeCashier?.role === 'admin';
+  supBox.hidden = isSup || amountMinor <= limitMinor;
+}
+
+document.getElementById('paidout-amount-input')?.addEventListener('input', updatePaidOutSupervisorVisibility);
+
 document.getElementById('paid-out-btn').addEventListener('click', () => {
   document.getElementById('paidout-amount-input').value = '';
   document.getElementById('paidout-ref-input').value = '';
-  const supBox = document.getElementById('paidout-sup-fields');
-  const needsSup = state.activeCashier?.role !== 'supervisor' && state.activeCashier?.role !== 'admin';
-  if (supBox) supBox.hidden = !needsSup;
   const supIdEl = document.getElementById('paidout-sup-id');
   const supPinEl = document.getElementById('paidout-sup-pin');
   if (supIdEl) supIdEl.value = '';
   if (supPinEl) supPinEl.value = '';
+  updatePaidOutSupervisorVisibility();
   paidoutDialog.showModal();
 });
 document.getElementById('paidout-dialog-cancel')?.addEventListener('click', () => paidoutDialog.close());
@@ -1600,8 +1612,10 @@ document.getElementById('paidout-dialog-confirm')?.addEventListener('click', asy
   try {
     const amountMinor = Math.round(Number(document.getElementById('paidout-amount-input').value || 0) * 100);
     const reference = document.getElementById('paidout-ref-input').value.trim();
+    const limitMinor = Number(state.cashierPaidOutLimitMinor ?? 5000);
+    const isSup = state.activeCashier?.role === 'supervisor' || state.activeCashier?.role === 'admin';
     const payload = { amountMinor, reference };
-    if (state.activeCashier?.role !== 'supervisor' && state.activeCashier?.role !== 'admin') {
+    if (!isSup && amountMinor > limitMinor) {
       payload.supervisorId = document.getElementById('paidout-sup-id')?.value.trim() || '';
       payload.supervisorPin = document.getElementById('paidout-sup-pin')?.value.trim() || '';
     }
@@ -1651,6 +1665,7 @@ document.getElementById('sync-settings-form')?.addEventListener('submit', async 
       body: JSON.stringify({
         shopName: document.getElementById('cfg-shop-name').value.trim(),
         shopTin: document.getElementById('cfg-shop-tin').value.trim(),
+        cashierPaidOutLimitMinor: Math.round(Number(document.getElementById('cfg-paidout-limit')?.value || 0) * 100),
         autoSyncEnabled: document.getElementById('cfg-auto-sync').checked,
         outboxIntervalSec: Number(document.getElementById('cfg-outbox-sec').value || 30),
         catalogueIntervalMin: Number(document.getElementById('cfg-catalogue-min').value || 5),

@@ -368,6 +368,7 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
         const shopSettings = {
           shopName: printerSettings.shopName,
           shopTin: printerSettings.shopTin ?? '',
+          cashierPaidOutLimitMinor: Number(opts.repo.getSetting('cashier_paid_out_limit_minor') ?? 5000),
         };
         const connectorSettings = opts.getConnectorSettings
           ? opts.getConnectorSettings()
@@ -771,11 +772,20 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
         }
         const body = await readJson(req);
 
-        // Require supervisor/admin authorization for cash paid out.
+        const amountMinor = Math.round(Number(body.amountMinor ?? 0));
+        const reference = typeof body.reference === 'string' ? body.reference.trim() : '';
+        if (!reference) {
+          throw new RangeError('Reference / reason is required for cash paid out.');
+        }
+
+        const limitMinor = Number(opts.repo.getSetting('cashier_paid_out_limit_minor') ?? 5000);
+        const isSupervisor = auth.cashier.role === 'supervisor' || auth.cashier.role === 'admin';
+        const needsSupervisor = !isSupervisor && amountMinor > limitMinor;
+
         let supervisorId: string | undefined;
-        if (auth.cashier.role === 'supervisor' || auth.cashier.role === 'admin') {
+        if (isSupervisor) {
           supervisorId = auth.cashier.id;
-        } else if (opts.authService && body.supervisorId && body.supervisorPin) {
+        } else if (needsSupervisor && opts.authService && body.supervisorId && body.supervisorPin) {
           const supCheck = opts.authService.authenticateOffline(
             String(body.supervisorId),
             String(body.supervisorPin),
@@ -789,20 +799,19 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
             supervisorId = supCheck.cashier.id;
           }
         }
-        if (!supervisorId) {
+        if (needsSupervisor && !supervisorId) {
           opts.repo.appendAuditLog(auth.cashier.id, 'AUTHORIZATION_DENIED', {
             action: 'POST /api/shifts/paid-out',
             shiftId: activeShiftId,
+            amountMinor,
+            limitMinor,
           });
-          sendJson(res, 403, { error: 'Supervisor approval (ID & PIN) is required for cash paid out.' });
+          sendJson(res, 403, {
+            error: `Supervisor approval (ID & PIN) is required for cash paid out above GHS ${(limitMinor / 100).toFixed(2)}.`,
+          });
           return;
         }
 
-        const amountMinor = Math.round(Number(body.amountMinor ?? 0));
-        const reference = typeof body.reference === 'string' ? body.reference.trim() : '';
-        if (!reference) {
-          throw new RangeError('Reference / reason is required for cash paid out.');
-        }
         const result = opts.controller.recordCashPaidOut(
           activeShiftId,
           auth.cashier.id,
@@ -879,6 +888,13 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
         opts.repo.setSetting('auto_sync_enabled', String(autoSyncEnabled));
         opts.repo.setSetting('outbox_interval_sec', String(outboxIntervalSec));
         opts.repo.setSetting('catalogue_interval_min', String(catalogueIntervalMin));
+        if (body.cashierPaidOutLimitMinor !== undefined) {
+          const limitMinor = Math.round(Number(body.cashierPaidOutLimitMinor));
+          if (!Number.isInteger(limitMinor) || limitMinor < 0) {
+            throw new RangeError('Cashier cash-out limit must be 0 or greater.');
+          }
+          opts.repo.setSetting('cashier_paid_out_limit_minor', String(limitMinor));
+        }
 
         const nextShopName = typeof body.shopName === 'string' ? body.shopName.trim() : '';
         const nextShopTin = typeof body.shopTin === 'string' ? body.shopTin.trim() : '';
@@ -898,7 +914,11 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
         const updatedPrinter = opts.getPrinterSettings();
         sendJson(res, 200, {
           syncSettings: { autoSyncEnabled, outboxIntervalSec, catalogueIntervalMin },
-          shopSettings: { shopName: updatedPrinter.shopName, shopTin: updatedPrinter.shopTin ?? '' },
+          shopSettings: {
+            shopName: updatedPrinter.shopName,
+            shopTin: updatedPrinter.shopTin ?? '',
+            cashierPaidOutLimitMinor: Number(opts.repo.getSetting('cashier_paid_out_limit_minor') ?? 5000),
+          },
         });
         return;
       }
