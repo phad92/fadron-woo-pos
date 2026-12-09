@@ -161,12 +161,17 @@ const server = createPosUiServer({
     }
     rebuildConnector(next.wpUrl, next.hmacSecret ?? activeHmacSecret);
   },
-  onTestConnection: async () => {
-    if (!connector) {
+  onTestConnection: async (override) => {
+    const testUrl = override?.wpUrl ?? activeWpUrl;
+    const testSecret = override?.hmacSecret ?? activeHmacSecret;
+    const client = testUrl
+      ? new ConnectorClient({ baseUrl: testUrl, terminalId: cfg.terminalId, hmacSecret: testSecret })
+      : connector;
+    if (!client) {
       return { ok: false, error: 'Store WordPress URL is not configured.' };
     }
     try {
-      const res = await connector.getCashiers();
+      const res = await client.getCashiers();
       return { ok: true, serverTime: res.serverTime };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : 'Connection failed' };

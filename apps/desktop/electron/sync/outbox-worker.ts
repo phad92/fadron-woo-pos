@@ -165,6 +165,14 @@ export class OutboxWorker {
           this.db
             .prepare('UPDATE outbox_events SET attempts = ?, next_attempt_at = ?, locked_until = NULL WHERE id = ?')
             .run(nextAttempts, nextAttemptAt, id);
+          this.repo.appendAuditLog('system', 'OUTBOX_RETRY_FAILED', {
+            outboxId: id,
+            eventType,
+            aggregateId,
+            attempt: nextAttempts,
+            nextAttemptAt,
+            error: err instanceof Error ? err.message : 'Unknown error',
+          });
         }
       }
     }

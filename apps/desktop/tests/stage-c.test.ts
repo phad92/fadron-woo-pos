@@ -1232,4 +1232,152 @@ describe('Stage C Offline Financial Integrity Tests (P1-01, P1-03..P1-06, P1-09)
       db.close();
     }
   });
+
+  it('Quarantined outbox visibility & retry: surfaces QUARANTINED sales in /api/sales and lets supervisor requeue them', async () => {
+    const dir = makeTempDir();
+    const db = openPosDatabase(path.join(dir, 'pos.sqlite'));
+    const repo = new SqlitePosRepository(db);
+    const printer = new MemoryPrinterTransport();
+    const gra = new GraFiscalService(db, new MockGraEvatClient('accepted'));
+    const ctrl = new PosController(db, repo, gra, printer, () => DEFAULT_SETTINGS);
+    const secret = 'quarantine-secret';
+    const clock = new MonotonicClockGuard(repo, new InMemoryTestProtector());
+    const authService = new OfflineAuthService(db, clock, secret);
+
+    const exp = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+    repo.upsertCashiers(
+      [
+        {
+          id: 'c-1',
+          name: 'Ama Mensah',
+          surname: 'Mensah',
+          othernames: 'Ama',
+          phone: '0240000001',
+          role: 'cashier',
+          status: 'active',
+          offlineVerifier: deriveOfflinePinVerifier('1234', 's1', secret),
+          salt: 's1',
+          expiresAt: exp,
+        },
+        {
+          id: 'sup-1',
+          name: 'Kwame Boateng',
+          surname: 'Boateng',
+          othernames: 'Kwame',
+          phone: '0240000002',
+          role: 'supervisor',
+          status: 'active',
+          offlineVerifier: deriveOfflinePinVerifier('9999', 's2', secret),
+          salt: 's2',
+          expiresAt: exp,
+        },
+      ],
+      new Date().toISOString(),
+    );
+    repo.upsertProducts(
+      [
+        {
+          wcProductId: 10,
+          variationId: 0,
+          sku: 'SKU-010',
+          barcode: 'BC-010',
+          name: 'Milk Carton',
+          priceMinor: 1500,
+          taxClass: 'standard',
+          manageStock: false,
+          stockQuantity: null,
+          status: 'publish',
+          updatedAt: '2026-12-09T12:00:00Z',
+        },
+      ],
+      'v1',
+    );
+
+    const shiftId = ctrl.openShift('till-1', 'c-1', 0);
+    const res = await ctrl.completeCashSale({
+      shiftId,
+      cashierId: 'c-1',
+      terminalId: 'till-1',
+      pricesIncludeTax: true,
+      items: [{ wcProductId: 10, variationId: 0, sku: 'SKU-010', name: 'Milk Carton', quantity: 1, unitPriceMinor: 1500 }],
+      receivedMinor: 1500,
+    });
+    db.prepare("UPDATE outbox_events SET status = 'QUARANTINED', attempts = 10 WHERE aggregate_id = ?").run(res.sale.id);
+    db.prepare(
+      "INSERT INTO outbox_events (id, event_type, aggregate_id, payload, status, attempts, next_attempt_at, created_at) VALUES ('unk-1', 'UNKNOWN_EVT', 'agg-1', '{}', 'QUARANTINED', 1, ?, ?)",
+    ).run(new Date().toISOString(), new Date().toISOString());
+
+    let syncTriggered = 0;
+    let settings = { ...DEFAULT_SETTINGS };
+    const uiServer = createPosUiServer({
+      db,
+      repo,
+      controller: ctrl,
+      authService,
+      terminalSecret: secret,
+      terminalId: 'till-1',
+      uiDir: path.resolve('src/ui'),
+      getPrinterSettings: () => settings,
+      updatePrinterSettings: (next) => {
+        settings = { ...settings, ...next };
+      },
+      onSyncNow: async () => {
+        syncTriggered++;
+        return { synced: 1 };
+      },
+    });
+    await new Promise<void>((resolve) => uiServer.listen(0, '127.0.0.1', () => resolve()));
+    const addr = uiServer.address();
+    assert.ok(addr && typeof addr === 'object');
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    const loginAs = async (cashierId: string, pin: string) => {
+      const s = await fetch(`${base}/api/state`);
+      const preCookie = s.headers.get('set-cookie')?.split(';')[0] ?? '';
+      const { csrfToken } = (await s.json()) as { csrfToken: string };
+      const r = await fetch(`${base}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base, Cookie: preCookie, 'X-CSRF-Token': csrfToken },
+        body: JSON.stringify({ cashierId, pin }),
+      });
+      assert.equal(r.status, 200);
+      const cookie = r.headers.get('set-cookie')?.split(';')[0] ?? '';
+      const s2 = await fetch(`${base}/api/state`, { headers: { Cookie: cookie } });
+      const { csrfToken: authedCsrf } = (await s2.json()) as { csrfToken: string };
+      return { cookie, csrfToken: authedCsrf };
+    };
+
+    try {
+      const c1 = await loginAs('c-1', '1234');
+      const salesJson = (await (await fetch(`${base}/api/sales`, { headers: { Cookie: c1.cookie } })).json()) as {
+        sales: Array<{ id: string; syncStatus: string }>;
+      };
+      assert.equal(salesJson.sales[0].syncStatus, 'QUARANTINED');
+
+      const c1Retry = await fetch(`${base}/api/sync/retry-quarantined`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base, Cookie: c1.cookie, 'X-CSRF-Token': c1.csrfToken },
+        body: JSON.stringify({}),
+      });
+      assert.equal(c1Retry.status, 403);
+
+      const sup = await loginAs('sup-1', '9999');
+      const supRetry = await fetch(`${base}/api/sync/retry-quarantined`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base, Cookie: sup.cookie, 'X-CSRF-Token': sup.csrfToken },
+        body: JSON.stringify({}),
+      });
+      assert.equal(supRetry.status, 200);
+      const retryJson = (await supRetry.json()) as { requeued: number; synced: number };
+      assert.equal(retryJson.requeued, 1);
+      assert.equal(retryJson.synced, 1);
+      assert.equal(syncTriggered, 1);
+
+      const unkRow = db.prepare("SELECT status FROM outbox_events WHERE id = 'unk-1'").get() as { status: string };
+      assert.equal(unkRow.status, 'QUARANTINED');
+    } finally {
+      await new Promise<void>((resolve) => uiServer.close(() => resolve()));
+      db.close();
+    }
+  });
 });

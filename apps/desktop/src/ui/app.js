@@ -495,6 +495,10 @@ function renderSalesTable() {
   document.getElementById('cnt-sales-pending').textContent = String(counts.PENDING);
   document.getElementById('cnt-sales-synced').textContent = String(counts.SYNCED);
   document.getElementById('cnt-sales-quarantined').textContent = String(counts.QUARANTINED);
+  const retryQuarantinedBtn = document.getElementById('sales-retry-quarantined-btn');
+  if (retryQuarantinedBtn) {
+    retryQuarantinedBtn.hidden = counts.QUARANTINED === 0;
+  }
 
   const todayStr = new Date().toDateString();
   const todaySales = cachedSales.filter((s) => s.createdAt && new Date(s.createdAt).toDateString() === todayStr);
@@ -596,7 +600,12 @@ function renderSalesTable() {
 
   tbody.innerHTML = '';
   for (const s of pageItems) {
-    const syncClass = s.syncStatus === 'SYNCED' ? 'badge-ok' : s.syncStatus === 'FAILED' ? 'badge-danger' : 'badge-warn';
+    const syncClass =
+      s.syncStatus === 'SYNCED'
+        ? 'badge-ok'
+        : s.syncStatus === 'FAILED' || s.syncStatus === 'QUARANTINED'
+          ? 'badge-danger'
+          : 'badge-warn';
     const tr = document.createElement('tr');
     tr.innerHTML = `
       <td class="mono">${s.receiptSeq}</td>
@@ -691,7 +700,12 @@ function renderDashboard() {
     } else {
       recentTbody.innerHTML = '';
       for (const s of recent) {
-        const syncClass = s.syncStatus === 'SYNCED' ? 'badge-ok' : s.syncStatus === 'FAILED' ? 'badge-danger' : 'badge-warn';
+        const syncClass =
+      s.syncStatus === 'SYNCED'
+        ? 'badge-ok'
+        : s.syncStatus === 'FAILED' || s.syncStatus === 'QUARANTINED'
+          ? 'badge-danger'
+          : 'badge-warn';
         const tr = document.createElement('tr');
         tr.innerHTML = `
           <td class="mono">${s.receiptNumber}</td>
@@ -1475,6 +1489,17 @@ document.getElementById('stock-adjust-save')?.addEventListener('click', async ()
   }
 });
 
+document.getElementById('sales-retry-quarantined-btn')?.addEventListener('click', async () => {
+  try {
+    const res = await api('/api/sync/retry-quarantined', { method: 'POST', body: JSON.stringify({}) });
+    showToast(`Re-queued ${res.requeued} quarantined item(s); synced ${res.synced ?? 0}.`);
+    await refreshState();
+    await loadSales();
+  } catch (err) {
+    showToast(err.message || 'Failed to retry quarantined items');
+  }
+});
+
 // Shift controls (each action presents a confirmation modal)
 const shiftDialog = document.getElementById('shift-dialog');
 const resumeShiftDialog = document.getElementById('resume-shift-dialog');
@@ -1804,7 +1829,15 @@ document.getElementById('connector-form')?.addEventListener('submit', async (e) 
 
 document.getElementById('test-connection-btn')?.addEventListener('click', async () => {
   try {
-    const res = await api('/api/sync/test', { method: 'POST', body: JSON.stringify({}) });
+    const wpUrl = document.getElementById('cfg-wp-url')?.value.trim() || '';
+    const hmacSecret = document.getElementById('cfg-wp-secret')?.value.trim() || '';
+    const res = await api('/api/sync/test', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...(wpUrl ? { wpUrl } : {}),
+        ...(hmacSecret ? { hmacSecret } : {}),
+      }),
+    });
     showToast(`Connection OK (Store time: ${new Date(res.serverTime).toLocaleTimeString()})`);
   } catch (err) {
     showToast(`Connection failed: ${err.message}`);

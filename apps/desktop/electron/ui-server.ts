@@ -8,6 +8,7 @@ import type { CartItemInput, HardwareTestAction, PosController } from './ipc/pos
 import type { PrinterSettings } from './printing/escpos-receipt.js';
 import { deriveOfflinePinVerifier, type OfflineAuthService } from './security/offline-auth.js';
 import { createPosLogger, type PosLogger } from './logger.js';
+import { ConnectorHttpError } from './sync/connector-client.js';
 
 export interface UiServerOptions {
   db: DatabaseSync;
@@ -23,7 +24,11 @@ export interface UiServerOptions {
   updatePrinterSettings: (next: Partial<PrinterSettings>) => void;
   getConnectorSettings?: () => { wpUrl: string | null; hasHmacSecret: boolean };
   updateConnectorSettings?: (next: { wpUrl: string; hmacSecret?: string }) => void;
-  onTestConnection?: () => Promise<{ ok: boolean; serverTime?: string; error?: string }>;
+  onTestConnection?: (override?: { wpUrl?: string; hmacSecret?: string }) => Promise<{
+    ok: boolean;
+    serverTime?: string;
+    error?: string;
+  }>;
   onSyncNow?: () => Promise<{ synced: number }>;
   logger?: PosLogger;
 }
@@ -654,7 +659,14 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
         const auth = requireCashier(req, res);
         if (!auth) return;
         const isPrivileged = auth.cashier.role === 'supervisor' || auth.cashier.role === 'admin';
-        const allSales = opts.repo.listSales();
+        const quarantinedRows = opts.db
+          .prepare("SELECT aggregate_id FROM outbox_events WHERE event_type = 'ORDER_CREATE' AND status = 'QUARANTINED'")
+          .all() as Array<{ aggregate_id: string }>;
+        const quarantinedSaleIds = new Set(quarantinedRows.map((r) => r.aggregate_id));
+        const allSales = opts.repo.listSales().map((s) => ({
+          ...s,
+          syncStatus: quarantinedSaleIds.has(s.id) && s.syncStatus !== 'SYNCED' ? ('QUARANTINED' as const) : s.syncStatus,
+        }));
         const sales = isPrivileged ? allSales : allSales.filter((s) => s.cashierId === auth.cashier.id);
         sendJson(res, 200, { sales });
         return;
@@ -1191,8 +1203,44 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
           sendJson(res, 400, { ok: false, error: 'Connector is not configured.' });
           return;
         }
-        const result = await opts.onTestConnection();
+        const body = await readJson(req);
+        const wpUrl = typeof body.wpUrl === 'string' && body.wpUrl.trim() ? body.wpUrl.trim().replace(/\/+$/, '') : undefined;
+        if (wpUrl) {
+          let parsed: URL;
+          try {
+            parsed = new URL(wpUrl);
+          } catch {
+            throw new RangeError('Invalid WordPress URL format.');
+          }
+          const isLocal =
+            parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '::1';
+          if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLocal && process.env.WOOPOS_ENV !== 'production')) {
+            throw new RangeError('Remote WordPress URL must use https:// (plain http:// is only allowed on localhost in development).');
+          }
+        }
+        const hmacSecret = typeof body.hmacSecret === 'string' && body.hmacSecret.trim() ? body.hmacSecret.trim() : undefined;
+        const result = await opts.onTestConnection({ wpUrl, hmacSecret });
         sendJson(res, result.ok ? 200 : 400, result);
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/sync/retry-quarantined') {
+        const actor = requireSupervisor(req, res, 'POST /api/sync/retry-quarantined');
+        if (!actor) return;
+        const nowIso = new Date().toISOString();
+        const upd = opts.db
+          .prepare(
+            `UPDATE outbox_events
+             SET status = 'PENDING', attempts = 0, next_attempt_at = ?, locked_until = NULL
+             WHERE status = 'QUARANTINED' AND event_type IN ('ORDER_CREATE', 'SHIFT_SYNC', 'AUDIT_SYNC')`,
+          )
+          .run(nowIso);
+        const requeued = Number(upd.changes ?? 0);
+        if (requeued > 0) {
+          opts.repo.appendAuditLog(actor.id, 'OUTBOX_QUARANTINED_REQUEUED', { requeued });
+        }
+        const syncRes = opts.onSyncNow ? await opts.onSyncNow() : { synced: 0 };
+        sendJson(res, 200, { requeued, ...syncRes });
         return;
       }
 
@@ -1207,6 +1255,11 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
     } catch (err) {
       if (err instanceof HttpClientError) {
         sendJson(res, err.status, { error: err.message });
+        return;
+      }
+      if (err instanceof ConnectorHttpError) {
+        logger.error(`${req.method ?? 'HTTP'} ${pathname}`, err);
+        sendJson(res, 502, { error: err.message });
         return;
       }
       if (err instanceof SyntaxError) {

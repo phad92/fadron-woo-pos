@@ -173,13 +173,43 @@ class WooPOS_Orders_Endpoint
             $order->set_customer_id(0);
             $order->set_billing_email('');
             $order->set_currency(sanitize_text_field((string) ($data['currency'] ?? 'GHS')));
-            $order->set_payment_method('cod');
-            $order->set_payment_method_title('Cash (In-Store POS)');
+
+            $payment_method = strtoupper(sanitize_text_field((string) ($data['paymentMethod'] ?? 'CASH')));
+            if ($payment_method === 'MOMO') {
+                $order->set_payment_method('momo');
+                $order->set_payment_method_title('Mobile Money (In-Store POS)');
+            } else {
+                $order->set_payment_method('cod');
+                $order->set_payment_method_title('Cash (In-Store POS)');
+            }
+
+            $cashier_id = sanitize_text_field((string) ($data['cashierId'] ?? ''));
+            $cashier_name = '';
+            if ($cashier_id !== '' && is_numeric($cashier_id)) {
+                $cashier_user = get_userdata((int) $cashier_id);
+                if ($cashier_user instanceof WP_User) {
+                    $cashier_name = trim($cashier_user->first_name . ' ' . $cashier_user->last_name) ?: $cashier_user->display_name;
+                }
+            }
+
+            // Populate WooCommerce Order Attribution so the Orders "Origin" column shows POS instead of Unknown.
+            $order->update_meta_data('_wc_order_attribution_source_type', 'utm');
+            $order->update_meta_data('_wc_order_attribution_utm_source', 'WooPOS');
 
             $order->update_meta_data('_woopos_sale_id', $sale_id);
             $order->update_meta_data('_woopos_receipt_no', sanitize_text_field((string) ($data['receiptNumber'] ?? '')));
             $order->update_meta_data('_woopos_terminal_id', sanitize_text_field((string) ($data['terminalId'] ?? '')));
-            $order->update_meta_data('_woopos_cashier_id', sanitize_text_field((string) ($data['cashierId'] ?? '')));
+            $order->update_meta_data('_woopos_cashier_id', $cashier_id);
+            if ($cashier_name !== '') {
+                $order->update_meta_data('_woopos_cashier_name', sanitize_text_field($cashier_name));
+            }
+            $order->update_meta_data('_woopos_payment_method', $payment_method);
+            if (!empty($data['paymentProvider'])) {
+                $order->update_meta_data('_woopos_payment_provider', sanitize_text_field((string) $data['paymentProvider']));
+            }
+            if (!empty($data['paymentReference'])) {
+                $order->update_meta_data('_woopos_payment_reference', sanitize_text_field((string) $data['paymentReference']));
+            }
             if (!empty($data['fiscalSdcId'])) {
                 $order->update_meta_data('_woopos_fiscal_sdc_id', sanitize_text_field((string) $data['fiscalSdcId']));
             }

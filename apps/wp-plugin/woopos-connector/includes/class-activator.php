@@ -71,7 +71,7 @@ class WooPOS_Activator
         dbDelta($sql_audit);
 
         if (!get_option('woopos_connector_hmac_secret')) {
-            update_option('woopos_connector_hmac_secret', wp_generate_password(48, true, true), false);
+            update_option('woopos_connector_hmac_secret', bin2hex(random_bytes(32)), false);
         }
     }
 }
