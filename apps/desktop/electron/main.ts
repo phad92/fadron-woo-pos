@@ -7,6 +7,7 @@ const require = createRequire(import.meta.url);
 
 interface ElectronAppLike {
   whenReady(): Promise<void>;
+  getPath(name: 'userData' | 'logs' | 'appData'): string;
   on(event: string, listener: (...args: unknown[]) => void): void;
   quit(): void;
 }
@@ -34,14 +35,18 @@ async function bootElectronShell(): Promise<void> {
     );
   }
 
+  const { app, BrowserWindow } = electronMod;
+  await app.whenReady();
+
+  if (!process.env.WOOPOS_DB_PATH) {
+    process.env.WOOPOS_DB_PATH = path.join(app.getPath('userData'), 'woopos-local.sqlite');
+  }
+
   // Start the local 127.0.0.1 POS UI server in-process.
   await import('./start-ui.js');
 
   const port = Number(process.env.WOOPOS_UI_PORT ?? 4173);
   const targetOrigin = `http://127.0.0.1:${port}`;
-  const { app, BrowserWindow } = electronMod;
-
-  await app.whenReady();
 
   const win = new BrowserWindow({
     width: 1366,
@@ -61,7 +66,11 @@ async function bootElectronShell(): Promise<void> {
 
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event, url) => {
-    if (!url.startsWith(targetOrigin)) {
+    try {
+      if (new URL(url).origin !== targetOrigin) {
+        event.preventDefault();
+      }
+    } catch {
       event.preventDefault();
     }
   });

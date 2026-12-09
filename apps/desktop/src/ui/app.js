@@ -981,7 +981,7 @@ function renderCatalogPage() {
   });
 
   if (list.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="5" class="empty-state">No matching products in local catalog.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="6" class="empty-state">No matching products in local catalog.</td></tr>';
     return;
   }
 
@@ -1020,6 +1020,9 @@ function renderCatalogPage() {
       <td class="catalog-cat"></td>
       <td class="mono">${fmt(p.priceMinor)}</td>
       <td><span class="badge ${stockClass}">${stockText}</span></td>
+      <td class="supervisor-only">
+        ${p.manageStock && p.stockQuantity !== null ? '<button type="button" class="btn btn-ghost btn-sm adjust-stock-btn">Adjust</button>' : '<span class="muted">—</span>'}
+      </td>
     `;
     const initials = p.name
       .split(/\s+/)
@@ -1031,6 +1034,10 @@ function renderCatalogPage() {
     tr.querySelector('.catalog-sku').textContent = p.sku || 'NO-SKU';
     tr.querySelector('.catalog-barcode').textContent = p.barcode || '—';
     tr.querySelector('.catalog-cat').textContent = p.category || 'Uncategorized';
+    const adjBtn = tr.querySelector('.adjust-stock-btn');
+    if (adjBtn) {
+      adjBtn.addEventListener('click', () => openStockAdjustDialog(p));
+    }
     tbody.appendChild(tr);
   }
 }
@@ -1427,6 +1434,44 @@ document.getElementById('confirm-sale-btn').addEventListener('click', async () =
     showToast(err.message || 'Failed to complete sale');
   } finally {
     updateChangeDisplay();
+  }
+});
+
+const stockAdjustDialog = document.getElementById('stock-adjust-dialog');
+let activeStockAdjustProduct = null;
+
+function openStockAdjustDialog(product) {
+  activeStockAdjustProduct = product;
+  document.getElementById('stock-adjust-product-label').textContent = `${product.name} (Current stock: ${product.stockQuantity})`;
+  document.getElementById('stock-adjust-type').value = 'RESTOCK';
+  document.getElementById('stock-adjust-qty').value = '1';
+  document.getElementById('stock-adjust-reason').value = '';
+  stockAdjustDialog.showModal();
+}
+
+document.getElementById('stock-adjust-cancel')?.addEventListener('click', () => stockAdjustDialog.close());
+document.getElementById('stock-adjust-close')?.addEventListener('click', () => stockAdjustDialog.close());
+document.getElementById('stock-adjust-save')?.addEventListener('click', async () => {
+  if (!activeStockAdjustProduct) return;
+  try {
+    const movementType = document.getElementById('stock-adjust-type').value;
+    const deltaQty = Number(document.getElementById('stock-adjust-qty').value);
+    const reason = document.getElementById('stock-adjust-reason').value.trim();
+    const res = await api('/api/products/stock-adjust', {
+      method: 'POST',
+      body: JSON.stringify({
+        wcProductId: activeStockAdjustProduct.wcProductId,
+        variationId: activeStockAdjustProduct.variationId,
+        movementType,
+        deltaQty,
+        reason,
+      }),
+    });
+    stockAdjustDialog.close();
+    showToast(`Stock updated: ${res.movement.previousQty} -> ${res.movement.newQty}`);
+    await refreshState();
+  } catch (err) {
+    showToast(err.message || 'Failed to adjust stock');
   }
 });
 

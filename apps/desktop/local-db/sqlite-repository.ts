@@ -64,6 +64,24 @@ export interface SaleDraftInput {
   createdAt: string;
 }
 
+export type StockMovementType = 'RESTOCK' | 'ADJUSTMENT' | 'DAMAGED' | 'EXPIRED';
+
+export interface StockMovementRecord {
+  id: string;
+  wcProductId: number;
+  variationId: number;
+  productName?: string;
+  sku?: string;
+  movementType: StockMovementType;
+  deltaQty: number;
+  previousQty: number;
+  newQty: number;
+  reason: string;
+  actorId: string;
+  syncStatus: string;
+  createdAt: string;
+}
+
 export interface OutboxOrderDraft {
   saleId: string;
   terminalId: string;
@@ -349,6 +367,31 @@ export class SqlitePosRepository implements PosRepository {
   }
 
   upsertProducts(products: ProductChangeDto[], catalogueVersion: string): void {
+    // Compute outstanding local stock movements (pending/failed ORDER_CREATE sales & pending stock adjustments)
+    // so catalogue refresh cannot overwrite un-synced local stock changes (PR-003).
+    const pendingSaleDelta = new Map<string, number>();
+    const pendingOrders = this.db
+      .prepare("SELECT payload FROM outbox_events WHERE event_type = 'ORDER_CREATE' AND status IN ('PENDING', 'FAILED')")
+      .all() as Array<{ payload: string }>;
+    for (const row of pendingOrders) {
+      try {
+        const parsed = JSON.parse(row.payload) as { items?: Array<{ wcProductId: number; variationId?: number; quantity: number }> };
+        for (const item of parsed.items ?? []) {
+          const key = `${item.wcProductId}:${item.variationId ?? 0}`;
+          pendingSaleDelta.set(key, (pendingSaleDelta.get(key) ?? 0) - Number(item.quantity ?? 0));
+        }
+      } catch {
+        // Ignore malformed outbox payloads
+      }
+    }
+    const pendingMovements = this.db
+      .prepare("SELECT wc_product_id, variation_id, SUM(delta_qty) AS net_delta FROM local_stock_movements WHERE sync_status = 'PENDING' GROUP BY wc_product_id, variation_id")
+      .all() as Array<{ wc_product_id: number; variation_id: number; net_delta: number }>;
+    for (const m of pendingMovements) {
+      const key = `${m.wc_product_id}:${m.variation_id}`;
+      pendingSaleDelta.set(key, (pendingSaleDelta.get(key) ?? 0) + Number(m.net_delta ?? 0));
+    }
+
     const stmt = this.db.prepare(
       `INSERT INTO local_products (
         wc_product_id, variation_id, sku, barcode, name, category, image_url, price_minor,
@@ -371,6 +414,10 @@ export class SqlitePosRepository implements PosRepository {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       for (const p of products) {
+        const key = `${p.wcProductId}:${p.variationId}`;
+        const localDelta = pendingSaleDelta.get(key) ?? 0;
+        const effectiveStock =
+          p.manageStock && p.stockQuantity !== null ? Math.max(0, p.stockQuantity + localDelta) : p.stockQuantity;
         stmt.run(
           p.wcProductId,
           p.variationId,
@@ -382,7 +429,7 @@ export class SqlitePosRepository implements PosRepository {
           p.priceMinor,
           p.taxClass,
           p.manageStock ? 1 : 0,
-          p.stockQuantity,
+          effectiveStock,
           p.status,
           catalogueVersion,
         );
@@ -392,6 +439,138 @@ export class SqlitePosRepository implements PosRepository {
       this.db.exec('ROLLBACK');
       throw err;
     }
+  }
+
+  adjustStock(input: {
+    wcProductId: number;
+    variationId?: number;
+    movementType: StockMovementType;
+    deltaQty: number;
+    reason: string;
+    actorId: string;
+  }): StockMovementRecord {
+    const variationId = input.variationId ?? 0;
+    const reason = input.reason.trim();
+    if (!reason) {
+      throw new RangeError('Reason is required for stock adjustments.');
+    }
+    if (!Number.isInteger(input.deltaQty) || input.deltaQty === 0) {
+      throw new RangeError('Quantity must be a non-zero whole number.');
+    }
+    const signedDelta =
+      input.movementType === 'DAMAGED' || input.movementType === 'EXPIRED'
+        ? -Math.abs(input.deltaQty)
+        : input.movementType === 'RESTOCK'
+          ? Math.abs(input.deltaQty)
+          : input.deltaQty;
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const prod = this.db
+        .prepare(
+          'SELECT name, sku, manage_stock, cached_stock FROM local_products WHERE wc_product_id = ? AND variation_id = ?',
+        )
+        .get(input.wcProductId, variationId) as
+        | { name: string; sku: string; manage_stock: number; cached_stock: number | null }
+        | undefined;
+      if (!prod) {
+        throw new Error(`Product (${input.wcProductId}, ${variationId}) not found.`);
+      }
+      if (prod.manage_stock !== 1 || prod.cached_stock === null) {
+        throw new RangeError(`Stock tracking is not enabled for "${prod.name}".`);
+      }
+
+      const previousQty = Number(prod.cached_stock);
+      const newQty = previousQty + signedDelta;
+      if (newQty < 0) {
+        throw new RangeError(
+          `Insufficient stock for "${prod.name}": current ${previousQty}, adjustment ${signedDelta}.`,
+        );
+      }
+
+      this.db
+        .prepare('UPDATE local_products SET cached_stock = ? WHERE wc_product_id = ? AND variation_id = ?')
+        .run(newQty, input.wcProductId, variationId);
+
+      const id = crypto.randomUUID();
+      const createdAt = new Date().toISOString();
+      this.db
+        .prepare(
+          `INSERT INTO local_stock_movements (
+            id, wc_product_id, variation_id, movement_type, delta_qty, previous_qty, new_qty, reason, actor_id, sync_status, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)`,
+        )
+        .run(
+          id,
+          input.wcProductId,
+          variationId,
+          input.movementType,
+          signedDelta,
+          previousQty,
+          newQty,
+          reason,
+          input.actorId,
+          createdAt,
+        );
+
+      this.appendAuditLog(input.actorId, 'STOCK_ADJUSTED', {
+        movementId: id,
+        wcProductId: input.wcProductId,
+        variationId,
+        movementType: input.movementType,
+        deltaQty: signedDelta,
+        previousQty,
+        newQty,
+        reason,
+      });
+
+      this.db.exec('COMMIT');
+      return {
+        id,
+        wcProductId: input.wcProductId,
+        variationId,
+        productName: prod.name,
+        sku: prod.sku,
+        movementType: input.movementType,
+        deltaQty: signedDelta,
+        previousQty,
+        newQty,
+        reason,
+        actorId: input.actorId,
+        syncStatus: 'PENDING',
+        createdAt,
+      };
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  listStockMovements(limit = 200): StockMovementRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT m.*, p.name AS product_name, p.sku AS product_sku
+         FROM local_stock_movements m
+         LEFT JOIN local_products p ON p.wc_product_id = m.wc_product_id AND p.variation_id = m.variation_id
+         ORDER BY m.created_at DESC
+         LIMIT ?`,
+      )
+      .all(limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      wcProductId: Number(r.wc_product_id),
+      variationId: Number(r.variation_id),
+      productName: r.product_name ? String(r.product_name) : undefined,
+      sku: r.product_sku ? String(r.product_sku) : undefined,
+      movementType: String(r.movement_type) as StockMovementType,
+      deltaQty: Number(r.delta_qty),
+      previousQty: Number(r.previous_qty),
+      newQty: Number(r.new_qty),
+      reason: String(r.reason),
+      actorId: String(r.actor_id),
+      syncStatus: String(r.sync_status),
+      createdAt: String(r.created_at),
+    }));
   }
 
   findProductByBarcode(barcode: string): ProductChangeDto | null {

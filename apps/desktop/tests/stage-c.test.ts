@@ -1071,4 +1071,165 @@ describe('Stage C Offline Financial Integrity Tests (P1-01, P1-03..P1-06, P1-09)
       db.close();
     }
   });
+
+  it('Workstream D & PR-003: supervisor records damaged/expired stock adjustments and catalogue sync preserves pending local movements', async () => {
+    const dir = makeTempDir();
+    const db = openPosDatabase(path.join(dir, 'pos.sqlite'));
+    const repo = new SqlitePosRepository(db);
+    const printer = new MemoryPrinterTransport();
+    const gra = new GraFiscalService(db, new MockGraEvatClient('accepted'));
+    const ctrl = new PosController(db, repo, gra, printer, () => DEFAULT_SETTINGS);
+    const secret = 'stock-secret';
+    const clock = new MonotonicClockGuard(repo, new InMemoryTestProtector());
+    const authService = new OfflineAuthService(db, clock, secret);
+
+    const exp = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+    repo.upsertCashiers(
+      [
+        {
+          id: 'c-1',
+          name: 'Ama Mensah',
+          surname: 'Mensah',
+          othernames: 'Ama',
+          phone: '0240000001',
+          role: 'cashier',
+          status: 'active',
+          offlineVerifier: deriveOfflinePinVerifier('1234', 's1', secret),
+          salt: 's1',
+          expiresAt: exp,
+        },
+        {
+          id: 'sup-1',
+          name: 'Kwame Boateng',
+          surname: 'Boateng',
+          othernames: 'Kwame',
+          phone: '0240000002',
+          role: 'supervisor',
+          status: 'active',
+          offlineVerifier: deriveOfflinePinVerifier('9999', 's2', secret),
+          salt: 's2',
+          expiresAt: exp,
+        },
+      ],
+      new Date().toISOString(),
+    );
+    repo.upsertProducts(
+      [
+        {
+          wcProductId: 10,
+          variationId: 0,
+          sku: 'SKU-010',
+          barcode: 'BC-010',
+          name: 'Milk Carton',
+          priceMinor: 1500,
+          taxClass: 'standard',
+          manageStock: true,
+          stockQuantity: 10,
+          status: 'publish',
+          updatedAt: '2026-12-09T12:00:00Z',
+        },
+      ],
+      'v1',
+    );
+
+    let settings = { ...DEFAULT_SETTINGS };
+    const uiServer = createPosUiServer({
+      db,
+      repo,
+      controller: ctrl,
+      authService,
+      terminalSecret: secret,
+      terminalId: 'till-1',
+      uiDir: path.resolve('src/ui'),
+      getPrinterSettings: () => settings,
+      updatePrinterSettings: (next) => {
+        settings = { ...settings, ...next };
+      },
+    });
+    await new Promise<void>((resolve) => uiServer.listen(0, '127.0.0.1', () => resolve()));
+    const addr = uiServer.address();
+    assert.ok(addr && typeof addr === 'object');
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    const loginAs = async (cashierId: string, pin: string) => {
+      const s = await fetch(`${base}/api/state`);
+      const preCookie = s.headers.get('set-cookie')?.split(';')[0] ?? '';
+      const { csrfToken } = (await s.json()) as { csrfToken: string };
+      const res = await fetch(`${base}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base, Cookie: preCookie, 'X-CSRF-Token': csrfToken },
+        body: JSON.stringify({ cashierId, pin }),
+      });
+      assert.equal(res.status, 200);
+      const cookie = res.headers.get('set-cookie')?.split(';')[0] ?? '';
+      const s2 = await fetch(`${base}/api/state`, { headers: { Cookie: cookie } });
+      const { csrfToken: authedCsrf } = (await s2.json()) as { csrfToken: string };
+      return { cookie, csrfToken: authedCsrf };
+    };
+
+    try {
+      const c1 = await loginAs('c-1', '1234');
+      const cashierForbidden = await fetch(`${base}/api/products/stock-adjust`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base, Cookie: c1.cookie, 'X-CSRF-Token': c1.csrfToken },
+        body: JSON.stringify({ wcProductId: 10, variationId: 0, movementType: 'DAMAGED', deltaQty: 1, reason: 'Drop' }),
+      });
+      assert.equal(cashierForbidden.status, 403);
+
+      const sup = await loginAs('sup-1', '9999');
+      const dmgRes = await fetch(`${base}/api/products/stock-adjust`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base, Cookie: sup.cookie, 'X-CSRF-Token': sup.csrfToken },
+        body: JSON.stringify({ wcProductId: 10, variationId: 0, movementType: 'DAMAGED', deltaQty: 2, reason: 'Broken seal' }),
+      });
+      assert.equal(dmgRes.status, 201);
+      const dmgJson = (await dmgRes.json()) as { movement: { deltaQty: number; newQty: number } };
+      assert.equal(dmgJson.movement.deltaQty, -2);
+      assert.equal(dmgJson.movement.newQty, 8);
+
+      const expRes = await fetch(`${base}/api/products/stock-adjust`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base, Cookie: sup.cookie, 'X-CSRF-Token': sup.csrfToken },
+        body: JSON.stringify({ wcProductId: 10, variationId: 0, movementType: 'EXPIRED', deltaQty: 1, reason: 'Past expiry' }),
+      });
+      assert.equal(expRes.status, 201);
+
+      const overRes = await fetch(`${base}/api/products/stock-adjust`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base, Cookie: sup.cookie, 'X-CSRF-Token': sup.csrfToken },
+        body: JSON.stringify({ wcProductId: 10, variationId: 0, movementType: 'DAMAGED', deltaQty: 10, reason: 'Too many' }),
+      });
+      assert.equal(overRes.status, 400);
+
+      const movRes = await fetch(`${base}/api/products/stock-movements`, { headers: { Cookie: sup.cookie } });
+      assert.equal(movRes.status, 200);
+      const movJson = (await movRes.json()) as { movements: Array<{ movementType: string; deltaQty: number }> };
+      assert.equal(movJson.movements.length, 2);
+
+      // Catalogue refresh with stale remote stock (10) must preserve pending local movements (-3 -> 7)
+      repo.upsertProducts(
+        [
+          {
+            wcProductId: 10,
+            variationId: 0,
+            sku: 'SKU-010',
+            barcode: 'BC-010',
+            name: 'Milk Carton',
+            priceMinor: 1500,
+            taxClass: 'standard',
+            manageStock: true,
+            stockQuantity: 10,
+            status: 'publish',
+            updatedAt: '2026-12-09T12:05:00Z',
+          },
+        ],
+        'v2',
+      );
+      const refreshed = repo.findProductByBarcode('BC-010');
+      assert.equal(refreshed?.stockQuantity, 7);
+    } finally {
+      await new Promise<void>((resolve) => uiServer.close(() => resolve()));
+      db.close();
+    }
+  });
 });

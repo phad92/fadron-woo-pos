@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import type { SqlitePosRepository } from '../local-db/sqlite-repository.js';
+import type { SqlitePosRepository, StockMovementType } from '../local-db/sqlite-repository.js';
 import type { CartItemInput, HardwareTestAction, PosController } from './ipc/pos-controller.js';
 import type { PrinterSettings } from './printing/escpos-receipt.js';
 import { deriveOfflinePinVerifier, type OfflineAuthService } from './security/offline-auth.js';
@@ -599,6 +599,42 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
         const products = opts.repo.searchProducts(q, limit, offset);
         const total = opts.repo.countProducts(q);
         sendJson(res, 200, { products, total, page, limit });
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/api/products/stock-movements') {
+        if (!requireSupervisor(req, res, 'GET /api/products/stock-movements')) return;
+        sendJson(res, 200, { movements: opts.repo.listStockMovements(200) });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/products/stock-adjust') {
+        const actor = requireSupervisor(req, res, 'POST /api/products/stock-adjust');
+        if (!actor) return;
+        const body = await readJson(req);
+        const wcProductId = Number(body.wcProductId);
+        const variationId = body.variationId === undefined ? 0 : Number(body.variationId);
+        const movementType = String(body.movementType ?? '') as StockMovementType;
+        const deltaQty = Math.round(Number(body.deltaQty));
+        const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0, 200) : '';
+        if (!Number.isInteger(wcProductId) || wcProductId <= 0) {
+          throw new RangeError('wcProductId must be a positive integer.');
+        }
+        if (!Number.isInteger(variationId) || variationId < 0) {
+          throw new RangeError('variationId must be a non-negative integer.');
+        }
+        if (!['RESTOCK', 'ADJUSTMENT', 'DAMAGED', 'EXPIRED'].includes(movementType)) {
+          throw new RangeError('movementType must be RESTOCK, ADJUSTMENT, DAMAGED, or EXPIRED.');
+        }
+        const movement = opts.repo.adjustStock({
+          wcProductId,
+          variationId,
+          movementType,
+          deltaQty,
+          reason,
+          actorId: actor.id,
+        });
+        sendJson(res, 201, { movement });
         return;
       }
 

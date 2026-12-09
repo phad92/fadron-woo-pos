@@ -3,11 +3,13 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "main": "dist/electron/main.js",
   "description": "WooPOS Windows Desktop Client (Electron + Angular + SQLite)",
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "start": "tsc -p tsconfig.json && node dist/electron/start-ui.js",
     "electron:start": "tsc -p tsconfig.json && electron dist/electron/main.js",
+    "package:win": "tsc -p tsconfig.json && electron-builder --win nsis",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "tsc -p tsconfig.json && node --test dist/tests/*.test.js"
   },
@@ -18,5 +20,31 @@
   },
   "devDependencies": {
     "electron": "^45.6.1"
+  },
+  "build": {
+    "appId": "com.fadron.woopos",
+    "productName": "Fadron WooPOS",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "src/ui/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
   }
 }

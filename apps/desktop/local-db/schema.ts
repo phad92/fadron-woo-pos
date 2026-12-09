@@ -106,6 +106,20 @@ CREATE TABLE IF NOT EXISTS local_payments (
   reference TEXT DEFAULT NULL
 );
 
+CREATE TABLE IF NOT EXISTS local_stock_movements (
+  id TEXT PRIMARY KEY,
+  wc_product_id INTEGER NOT NULL,
+  variation_id INTEGER NOT NULL DEFAULT 0,
+  movement_type TEXT NOT NULL,
+  delta_qty INTEGER NOT NULL,
+  previous_qty INTEGER NOT NULL,
+  new_qty INTEGER NOT NULL,
+  reason TEXT NOT NULL,
+  actor_id TEXT NOT NULL,
+  sync_status TEXT NOT NULL DEFAULT 'PENDING',
+  created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS outbox_events (
   id TEXT PRIMARY KEY,
   event_type TEXT NOT NULL,

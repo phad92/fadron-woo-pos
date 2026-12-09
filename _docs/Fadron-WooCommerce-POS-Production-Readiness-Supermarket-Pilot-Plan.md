@@ -229,12 +229,12 @@ These changes must be incremental and must not compromise the first production r
 
 | Task group | Priority | Status |
 |---|---|---|
-| PR-001 to PR-008 | Critical | Pending verification |
-| Windows packaging | High | Pending |
-| Checkout validation | Critical | Pending |
-| Inventory validation | Critical | Pending |
-| Offline recovery | Critical | Pending |
-| Hardware integration | High | Pending |
+| PR-001 to PR-008 | Critical | Implemented & verified locally (CI run pending) |
+| Windows packaging | High | NSIS & Electron shell configured (`electron-builder` install pending) |
+| Checkout validation | Critical | Cash & Mobile Money implemented/tested; pilot validation pending |
+| Inventory validation | Critical | Adjustments, damaged/expired & sync preservation tested; pilot pending |
+| Offline recovery | Critical | Automated tests passing; field power-loss drill pending |
+| Hardware integration | High | Pending physical printer/scanner/drawer test |
 | Supermarket pilot | High | Pending |
 | General availability | Final gate | Not started |
 

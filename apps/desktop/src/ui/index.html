@@ -387,6 +387,7 @@
                 <th><button type="button" class="sort-btn" data-catalog-sort="category">Category <span class="sort-ind"></span></button></th>
                 <th><button type="button" class="sort-btn" data-catalog-sort="price">Price <span class="sort-ind"></span></button></th>
                 <th><button type="button" class="sort-btn" data-catalog-sort="stock">Stock <span class="sort-ind"></span></button></th>
+                <th class="supervisor-only">Actions</th>
               </tr>
             </thead>
             <tbody id="catalog-tbody"></tbody>
@@ -839,6 +840,33 @@
     </div>
     <div class="dialog-actions">
       <button type="button" class="btn btn-primary btn-charge" id="confirm-sale-btn">Complete Sale &amp; Print</button>
+    </div>
+  </dialog>
+
+  <!-- STOCK ADJUSTMENT MODAL -->
+  <dialog id="stock-adjust-dialog" aria-labelledby="stock-adjust-title">
+    <div class="dialog-head">
+      <h1 id="stock-adjust-title">Adjust Stock</h1>
+      <button type="button" class="btn btn-ghost btn-sm" id="stock-adjust-cancel">Esc</button>
+    </div>
+    <p class="muted" id="stock-adjust-product-label"></p>
+    <label class="field-label">Movement Type
+      <select id="stock-adjust-type">
+        <option value="RESTOCK">Restock (+)</option>
+        <option value="DAMAGED">Damaged (-)</option>
+        <option value="EXPIRED">Expired (-)</option>
+        <option value="ADJUSTMENT">Manual Adjustment (+/-)</option>
+      </select>
+    </label>
+    <label class="field-label">Quantity
+      <input type="number" step="1" id="stock-adjust-qty" value="1" />
+    </label>
+    <label class="field-label">Reason (Required)
+      <input type="text" id="stock-adjust-reason" placeholder="e.g. Broken seal, Supplier delivery" />
+    </label>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn-ghost" id="stock-adjust-close">Cancel</button>
+      <button type="button" class="btn btn-primary" id="stock-adjust-save">Save Adjustment</button>
     </div>
   </dialog>
 
