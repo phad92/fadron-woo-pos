@@ -106,8 +106,6 @@ if (cfg.allowDemoSeeding) {
 }
 
 const clockGuard = new MonotonicClockGuard(repo, protector);
-const authService = new OfflineAuthService(db, clockGuard, cfg.hmacSecret);
-
 let activeWpUrl: string | null = repo.getSetting('wp_url')?.trim() || cfg.wpUrl;
 let activeHmacSecret: string = cfg.hmacSecret;
 const savedEncSecret = repo.getSetting('wp_hmac_secret_enc');
@@ -118,6 +116,9 @@ if (savedEncSecret) {
     // Fall back to runtime env secret if DPAPI unprotect fails
   }
 }
+const authService = new OfflineAuthService(db, clockGuard, cfg.hmacSecret, {
+  getSyncSecret: () => activeHmacSecret,
+});
 
 let connector: ConnectorClient | null = null;
 let catalogueSync: CatalogueSyncService | null = null;

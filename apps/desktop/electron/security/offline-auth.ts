@@ -10,6 +10,7 @@ export const LOCKOUT_DURATION_MS = 15 * 60 * 1000;
 export interface OfflineAuthOptions {
   configuredTtlHours?: number;
   graOfflineAllowanceHours?: number;
+  getSyncSecret?: () => string;
 }
 
 export interface OfflineAuthResult {
@@ -33,6 +34,9 @@ export interface OfflineAuthResult {
  * Derives an offline PIN verifier using scrypt and a per-cashier salt + terminal secret.
  */
 export function deriveOfflinePinVerifier(pin: string, salt: string, terminalSecret: string): string {
+  if (salt.startsWith('hmac-sha256:')) {
+    return crypto.createHmac('sha256', salt).update(`${pin}:${terminalSecret}`).digest('hex');
+  }
   const key = crypto.scryptSync(`${pin}:${terminalSecret}`, salt, 32);
   return key.toString('hex');
 }
@@ -90,7 +94,12 @@ export class OfflineAuthService {
       return { ok: false, reason: 'TTL_EXPIRED' };
     }
 
-    const candidateHex = deriveOfflinePinVerifier(pin, String(row.salt), this.terminalSecret);
+    const salt = String(row.salt);
+    const secretForRow =
+      salt.startsWith('hmac-sha256:') && this.options.getSyncSecret
+        ? this.options.getSyncSecret()
+        : this.terminalSecret;
+    const candidateHex = deriveOfflinePinVerifier(pin, salt, secretForRow);
     const expectedBuf = Buffer.from(String(row.offline_verifier), 'hex');
     const candidateBuf = Buffer.from(candidateHex, 'hex');
 
