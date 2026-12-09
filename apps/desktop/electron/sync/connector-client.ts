@@ -89,7 +89,7 @@ export class ConnectorClient {
       ? (() => {
           const p = new URLSearchParams(query);
           p.sort();
-          return p.toString();
+          return p.toString().replace(/\+/g, '%20');
         })()
       : '';
     const canonical = [timestamp, nonce, this.config.terminalId, method, route, canonicalQuery, body].join('.');

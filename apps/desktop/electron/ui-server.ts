@@ -152,6 +152,25 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
   const now = opts.now ?? Date.now;
   const sessions = new Map<string, PosSession>();
 
+  const verifySupervisorOverride = (body: Record<string, unknown>): string | undefined => {
+    if (!opts.authService || !body.supervisorId || !body.supervisorPin) {
+      return undefined;
+    }
+    const supCheck = opts.authService.authenticateOffline(
+      String(body.supervisorId),
+      String(body.supervisorPin),
+      true,
+    );
+    if (
+      supCheck.ok &&
+      supCheck.cashier &&
+      (supCheck.cashier.role === 'supervisor' || supCheck.cashier.role === 'admin')
+    ) {
+      return supCheck.cashier.id;
+    }
+    return undefined;
+  };
+
   const getPersistedOpenShifts = (): Array<{
     id: string;
     terminal_id: string;
@@ -369,6 +388,7 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
           shopName: printerSettings.shopName,
           shopTin: printerSettings.shopTin ?? '',
           cashierPaidOutLimitMinor: Number(opts.repo.getSetting('cashier_paid_out_limit_minor') ?? 5000),
+          cashierDiscountLimitMinor: Number(opts.repo.getSetting('cashier_discount_limit_minor') ?? 0),
         };
         const connectorSettings = opts.getConnectorSettings
           ? opts.getConnectorSettings()
@@ -700,6 +720,37 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
           ? body.buyerTin.trim().slice(0, 32)
           : undefined;
 
+        const totalDiscountMinor = validatedItems.reduce((sum, it) => sum + (it.discountMinor ?? 0), 0);
+        let discountReason: string | undefined;
+        let discountAuthorizedBy: string | undefined;
+        if (totalDiscountMinor > 0) {
+          discountReason = typeof body.discountReason === 'string' ? body.discountReason.trim().slice(0, 200) : '';
+          if (!discountReason) {
+            throw new RangeError('Discount reason is required when applying a discount.');
+          }
+          const discountLimitMinor = Number(opts.repo.getSetting('cashier_discount_limit_minor') ?? 0);
+          const isPrivileged = auth.cashier.role === 'supervisor' || auth.cashier.role === 'admin';
+          if (isPrivileged) {
+            discountAuthorizedBy = auth.cashier.id;
+          } else if (totalDiscountMinor > discountLimitMinor) {
+            discountAuthorizedBy = verifySupervisorOverride(body);
+            if (!discountAuthorizedBy) {
+              opts.repo.appendAuditLog(auth.cashier.id, 'AUTHORIZATION_DENIED', {
+                action: 'POST /api/sales#discount',
+                shiftId: activeShiftId,
+                totalDiscountMinor,
+                limitMinor: discountLimitMinor,
+              });
+              sendJson(res, 403, {
+                error: `Supervisor approval (ID & PIN) is required for discounts above GHS ${(discountLimitMinor / 100).toFixed(2)}.`,
+              });
+              return;
+            }
+          } else {
+            discountAuthorizedBy = auth.cashier.id;
+          }
+        }
+
         const pricesIncludeTax = opts.repo.getSetting('prices_include_tax') !== 'false';
         const result = await opts.controller.completeCashSale({
           terminalId,
@@ -710,6 +761,8 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
           receivedMinor,
           buyerName,
           buyerTin,
+          discountReason,
+          discountAuthorizedBy,
         });
         sendJson(res, 201, result);
         return;
@@ -900,19 +953,8 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
         let supervisorId: string | undefined;
         if (isSupervisor) {
           supervisorId = auth.cashier.id;
-        } else if (needsSupervisor && opts.authService && body.supervisorId && body.supervisorPin) {
-          const supCheck = opts.authService.authenticateOffline(
-            String(body.supervisorId),
-            String(body.supervisorPin),
-            true,
-          );
-          if (
-            supCheck.ok &&
-            supCheck.cashier &&
-            (supCheck.cashier.role === 'supervisor' || supCheck.cashier.role === 'admin')
-          ) {
-            supervisorId = supCheck.cashier.id;
-          }
+        } else if (needsSupervisor) {
+          supervisorId = verifySupervisorOverride(body);
         }
         if (needsSupervisor && !supervisorId) {
           opts.repo.appendAuditLog(auth.cashier.id, 'AUTHORIZATION_DENIED', {
@@ -1009,6 +1051,13 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
             throw new RangeError('Cashier cash-out limit must be 0 or greater.');
           }
           opts.repo.setSetting('cashier_paid_out_limit_minor', String(limitMinor));
+        }
+        if (body.cashierDiscountLimitMinor !== undefined) {
+          const discountLimitMinor = Math.round(Number(body.cashierDiscountLimitMinor));
+          if (!Number.isInteger(discountLimitMinor) || discountLimitMinor < 0) {
+            throw new RangeError('Cashier discount limit must be 0 or greater.');
+          }
+          opts.repo.setSetting('cashier_discount_limit_minor', String(discountLimitMinor));
         }
 
         const nextShopName = typeof body.shopName === 'string' ? body.shopName.trim() : '';

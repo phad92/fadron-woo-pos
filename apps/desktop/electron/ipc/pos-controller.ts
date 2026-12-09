@@ -44,6 +44,8 @@ export interface CompleteSaleInput {
   receivedMinor: number;
   buyerName?: string;
   buyerTin?: string;
+  discountReason?: string;
+  discountAuthorizedBy?: string;
 }
 
 export interface CompleteSaleResult {
@@ -442,6 +444,16 @@ export class PosController {
         changeMinor,
       },
     );
+
+    if (basket.discountMinor > 0) {
+      this.repo.appendAuditLog(input.cashierId, 'DISCOUNT_APPLIED', {
+        saleId,
+        receiptNumber: saleRecord.receiptNumber,
+        discountMinor: basket.discountMinor,
+        reason: input.discountReason ?? null,
+        authorizedBy: input.discountAuthorizedBy ?? input.cashierId,
+      });
+    }
 
     // 2. Attempt online GRA E-VAT fiscalization (falls back to offline queue on error).
     const fiscalizedSale = await this.graFiscal.fiscalizeSale(

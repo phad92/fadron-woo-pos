@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -615,6 +616,288 @@ describe('Stage C Offline Financial Integrity Tests (P1-01, P1-03..P1-06, P1-09)
     } finally {
       await new Promise<void>((resolve) => uiServer.close(() => resolve()));
       db.close();
+    }
+  });
+
+  it('PR-007: enforces cashier discount limit, requires reason & supervisor approval above limit, and logs DISCOUNT_APPLIED', async () => {
+    const dir = makeTempDir();
+    const db = openPosDatabase(path.join(dir, 'pos.sqlite'));
+    const repo = new SqlitePosRepository(db);
+    const printer = new MemoryPrinterTransport();
+    const gra = new GraFiscalService(db, new MockGraEvatClient('accepted'));
+    const ctrl = new PosController(db, repo, gra, printer, () => DEFAULT_SETTINGS);
+    const secret = 'pr007-secret';
+    const clock = new MonotonicClockGuard(repo, new InMemoryTestProtector());
+    const authService = new OfflineAuthService(db, clock, secret);
+
+    const exp = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+    repo.upsertCashiers(
+      [
+        {
+          id: 'c-1',
+          name: 'Ama Mensah',
+          surname: 'Mensah',
+          othernames: 'Ama',
+          phone: '0240000001',
+          role: 'cashier',
+          status: 'active',
+          offlineVerifier: deriveOfflinePinVerifier('1234', 's1', secret),
+          salt: 's1',
+          expiresAt: exp,
+        },
+        {
+          id: 'sup-1',
+          name: 'Kwame Boateng',
+          surname: 'Boateng',
+          othernames: 'Kwame',
+          phone: '0240000002',
+          role: 'supervisor',
+          status: 'active',
+          offlineVerifier: deriveOfflinePinVerifier('9999', 's2', secret),
+          salt: 's2',
+          expiresAt: exp,
+        },
+      ],
+      new Date().toISOString(),
+    );
+    repo.upsertProducts(
+      [
+        {
+          wcProductId: 10,
+          variationId: 0,
+          sku: 'SKU-010',
+          barcode: 'BC-010',
+          name: 'Test Item',
+          priceMinor: 5000,
+          taxClass: 'standard',
+          manageStock: false,
+          stockQuantity: null,
+          status: 'publish',
+          updatedAt: '2026-12-09T12:00:00Z',
+        },
+      ],
+      'v1',
+    );
+    repo.setSetting('cashier_discount_limit_minor', '500');
+
+    let settings = { ...DEFAULT_SETTINGS };
+    const uiServer = createPosUiServer({
+      db,
+      repo,
+      controller: ctrl,
+      authService,
+      terminalSecret: secret,
+      terminalId: 'till-1',
+      uiDir: path.resolve('src/ui'),
+      getPrinterSettings: () => settings,
+      updatePrinterSettings: (next) => {
+        settings = { ...settings, ...next };
+      },
+    });
+    await new Promise<void>((resolve) => uiServer.listen(0, '127.0.0.1', () => resolve()));
+    const addr = uiServer.address();
+    assert.ok(addr && typeof addr === 'object');
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const s = await fetch(`${base}/api/state`);
+      const preCookie = s.headers.get('set-cookie')?.split(';')[0] ?? '';
+      const { csrfToken } = (await s.json()) as { csrfToken: string };
+      const loginRes = await fetch(`${base}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base, Cookie: preCookie, 'X-CSRF-Token': csrfToken },
+        body: JSON.stringify({ cashierId: 'c-1', pin: '1234' }),
+      });
+      assert.equal(loginRes.status, 200);
+      const cookie = loginRes.headers.get('set-cookie')?.split(';')[0] ?? '';
+      const authedState = (await (await fetch(`${base}/api/state`, { headers: { Cookie: cookie } })).json()) as {
+        csrfToken: string;
+        shopSettings: { cashierDiscountLimitMinor: number };
+      };
+      assert.equal(authedState.shopSettings.cashierDiscountLimitMinor, 500);
+      const csrf = authedState.csrfToken;
+
+      const openRes = await fetch(`${base}/api/shifts/open`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base, Cookie: cookie, 'X-CSRF-Token': csrf },
+        body: JSON.stringify({ openingFloatMinor: 0 }),
+      });
+      assert.equal(openRes.status, 201);
+
+      // Missing discount reason -> 400
+      const noReasonRes = await fetch(`${base}/api/sales`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base, Cookie: cookie, 'X-CSRF-Token': csrf },
+        body: JSON.stringify({
+          items: [{ wcProductId: 10, variationId: 0, quantity: 1, discountMinor: 400 }],
+          receivedMinor: 4600,
+        }),
+      });
+      assert.equal(noReasonRes.status, 400);
+
+      // Above limit without supervisor PIN -> 403
+      const deniedRes = await fetch(`${base}/api/sales`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base, Cookie: cookie, 'X-CSRF-Token': csrf },
+        body: JSON.stringify({
+          items: [{ wcProductId: 10, variationId: 0, quantity: 1, discountMinor: 1000 }],
+          receivedMinor: 4000,
+          discountReason: 'Damaged box',
+        }),
+      });
+      assert.equal(deniedRes.status, 403);
+
+      // Within limit with reason -> 201
+      const withinRes = await fetch(`${base}/api/sales`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base, Cookie: cookie, 'X-CSRF-Token': csrf },
+        body: JSON.stringify({
+          items: [{ wcProductId: 10, variationId: 0, quantity: 1, discountMinor: 400 }],
+          receivedMinor: 4600,
+          discountReason: 'Loyalty',
+        }),
+      });
+      assert.equal(withinRes.status, 201);
+
+      // Above limit with supervisor approval -> 201
+      const approvedRes = await fetch(`${base}/api/sales`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base, Cookie: cookie, 'X-CSRF-Token': csrf },
+        body: JSON.stringify({
+          items: [{ wcProductId: 10, variationId: 0, quantity: 1, discountMinor: 1000 }],
+          receivedMinor: 4000,
+          discountReason: 'Damaged box',
+          supervisorId: 'sup-1',
+          supervisorPin: '9999',
+        }),
+      });
+      assert.equal(approvedRes.status, 201);
+
+      const discountAudits = db
+        .prepare("SELECT payload FROM local_audit_logs WHERE action = 'DISCOUNT_APPLIED' ORDER BY created_at ASC")
+        .all() as Array<{ payload: string }>;
+      assert.equal(discountAudits.length, 2);
+      const p1 = JSON.parse(discountAudits[0].payload) as { reason: string; authorizedBy: string; discountMinor: number };
+      const p2 = JSON.parse(discountAudits[1].payload) as { reason: string; authorizedBy: string; discountMinor: number };
+      assert.equal(p1.discountMinor, 400);
+      assert.equal(p1.reason, 'Loyalty');
+      assert.equal(p1.authorizedBy, 'c-1');
+      assert.equal(p2.discountMinor, 1000);
+      assert.equal(p2.reason, 'Damaged box');
+      assert.equal(p2.authorizedBy, 'sup-1');
+    } finally {
+      await new Promise<void>((resolve) => uiServer.close(() => resolve()));
+      db.close();
+    }
+  });
+
+  it('PR-008: ConnectorClient HMAC signature matches WooPOS_Auth::verify_request in WordPress plugin', async (t) => {
+    const phpCheck = spawnSync('php', ['-v'], { encoding: 'utf8' });
+    if (phpCheck.error || phpCheck.status !== 0) {
+      t.skip('PHP CLI not available on runner');
+      return;
+    }
+
+    const secret = 'pr008-shared-hmac-secret';
+    const captured: Array<{
+      method: string;
+      route: string;
+      query: Record<string, string>;
+      headers: Record<string, string>;
+      body: string;
+    }> = [];
+
+    const wpMock = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        const u = new URL(req.url ?? '/', 'http://127.0.0.1');
+        const route = u.pathname.replace(/^\/wp-json/, '');
+        const query: Record<string, string> = {};
+        u.searchParams.forEach((v, k) => {
+          query[k] = v;
+        });
+        captured.push({
+          method: req.method ?? 'GET',
+          route,
+          query,
+          headers: {
+            'x-woopos-terminal': String(req.headers['x-woopos-terminal'] ?? ''),
+            'x-woopos-timestamp': String(req.headers['x-woopos-timestamp'] ?? ''),
+            'x-woopos-nonce': String(req.headers['x-woopos-nonce'] ?? ''),
+            'x-woopos-signature': String(req.headers['x-woopos-signature'] ?? ''),
+          },
+          body: Buffer.concat(chunks).toString('utf8'),
+        });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ products: [], nextCursor: '2026-12-09T12:00:00Z', ok: true }));
+      });
+    });
+    await new Promise<void>((resolve) => wpMock.listen(0, '127.0.0.1', () => resolve()));
+    const addr = wpMock.address();
+    assert.ok(addr && typeof addr === 'object');
+
+    try {
+      const client = new ConnectorClient({
+        baseUrl: `http://127.0.0.1:${addr.port}`,
+        terminalId: 'till-1',
+        hmacSecret: secret,
+      });
+      await client.getProductChanges('2026-12-09 12:00:00', 2);
+      await client.syncShift({ shiftId: 's-1', terminalId: 'till-1', openingFloatMinor: 1000 });
+      assert.equal(captured.length, 2);
+
+      const authPhpPath = path.resolve('..', 'wp-plugin', 'woopos-connector', 'includes', 'class-auth.php');
+      const phpScript = `
+        define('ABSPATH', __DIR__);
+        $GLOBALS['transients'] = [];
+        $GLOBALS['options'] = [
+          'woopos_connector_hmac_secret' => ${JSON.stringify(secret)},
+          'woopos_allowed_terminals' => 'till-1',
+        ];
+        function get_option($k, $d = false) { return $GLOBALS['options'][$k] ?? $d; }
+        function get_transient($k) { return $GLOBALS['transients'][$k] ?? false; }
+        function set_transient($k, $v, $ttl) { $GLOBALS['transients'][$k] = $v; return true; }
+        class WP_Error {
+          public $code; public $message; public $data;
+          public function __construct($c, $m, $d = []) { $this->code = $c; $this->message = $m; $this->data = $d; }
+        }
+        class WP_REST_Request {
+          private $h; private $m; private $r; private $q; private $b;
+          public function __construct($d) { $this->h = $d['headers']; $this->m = $d['method']; $this->r = $d['route']; $this->q = $d['query']; $this->b = $d['body']; }
+          public function get_header($k) { return $this->h[strtolower($k)] ?? ''; }
+          public function get_method() { return $this->m; }
+          public function get_route() { return $this->r; }
+          public function get_query_params() { return $this->q; }
+          public function get_body() { return $this->b; }
+        }
+        require ${JSON.stringify(authPhpPath)};
+        $cases = json_decode(stream_get_contents(STDIN), true);
+        $out = [];
+        foreach ($cases as $c) {
+          $req = new WP_REST_Request($c);
+          $r1 = WooPOS_Auth::verify_request($req);
+          $r2 = WooPOS_Auth::verify_request($req);
+          $out[] = [
+            'first' => $r1 === true ? 'OK' : $r1->code,
+            'replay' => $r2 === true ? 'OK' : $r2->code,
+          ];
+        }
+        echo json_encode($out);
+      `;
+
+      const res = spawnSync('php', ['-r', phpScript], {
+        input: JSON.stringify(captured),
+        encoding: 'utf8',
+      });
+      assert.equal(res.status, 0, res.stderr);
+      const parsed = JSON.parse(res.stdout) as Array<{ first: string; replay: string }>;
+      assert.equal(parsed[0].first, 'OK');
+      assert.equal(parsed[0].replay, 'woopos_replay_detected');
+      assert.equal(parsed[1].first, 'OK');
+      assert.equal(parsed[1].replay, 'woopos_replay_detected');
+    } finally {
+      await new Promise<void>((resolve) => wpMock.close(() => resolve()));
     }
   });
 });
