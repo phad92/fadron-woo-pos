@@ -12,7 +12,10 @@ import { MonotonicClockGuard } from '../electron/security/monotonic-clock.js';
 import { deriveOfflinePinVerifier, OfflineAuthService } from '../electron/security/offline-auth.js';
 import { ConnectorClient } from '../electron/sync/connector-client.js';
 import { CatalogueSyncService } from '../electron/sync/catalogue-sync.js';
-import { GraFiscalService, StubGraEvatClient } from '../electron/sync/gra-evat.js';
+import { GraFiscalService, StubGraEvatClient, type GraEvatClient, type GraFiscalResponse } from '../electron/sync/gra-evat.js';
+import { OutboxWorker } from '../electron/sync/outbox-worker.js';
+import { resolveRuntimeConfig } from '../electron/runtime-config.js';
+import type { RefundChangeDto } from '@woopos/contracts';
 import { MemoryPrinterTransport } from '../electron/printing/windows-spooler.js';
 import type { PrinterSettings } from '../electron/printing/escpos-receipt.js';
 import { PosController } from '../electron/ipc/pos-controller.js';
@@ -327,6 +330,98 @@ describe('Stage 3 P1 Remediation Tests (P1-02, P1-03)', () => {
       assert.equal(repo.findProductByBarcode('BC-10'), null);
       await sync.syncOnce();
       assert.ok(repo.findProductByBarcode('BC-10'));
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      db.close();
+    }
+  });
+
+  it('P1-01: validates terminalId format and propagates configured terminalId without till-1 fallback', () => {
+    assert.throws(
+      () => resolveRuntimeConfig({ WOOPOS_TERMINAL_ID: 'bad id!' }),
+      /Invalid WOOPOS_TERMINAL_ID/,
+    );
+    const cfg = resolveRuntimeConfig({ WOOPOS_TERMINAL_ID: 'accra-till-02' });
+    assert.equal(cfg.terminalId, 'accra-till-02');
+  });
+
+  it('P1-04: reconciles credit note after crash between remote acceptance and local commit without duplicate', async () => {
+    const now = '2026-12-09T11:00:00Z';
+    let submitCalls = 0;
+    const graClient: GraEvatClient = {
+      async submitInvoice() {
+        return { sdcId: 'SDC-1', qrPayload: 'qr', signedAt: now };
+      },
+      async submitCreditNote() {
+        submitCalls++;
+        throw new Error('Simulated crash/timeout after remote credit-note acceptance');
+      },
+      async reconcileCreditNote(submissionRef: string): Promise<GraFiscalResponse | null> {
+        return {
+          sdcId: `SDC-CN-RECON-${submissionRef.slice(-4)}`,
+          qrPayload: `https://evat.gra.gov.gh/verify?ref=${submissionRef}`,
+          signedAt: now,
+        };
+      },
+    };
+
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+      if (url.pathname.endsWith('/refunds/changes')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            refunds: [
+              {
+                wcRefundId: 501,
+                wcOrderId: 10,
+                saleId: 'sale-501',
+                receiptNumber: 'POS-000501',
+                amountMinor: 5000,
+                reason: 'Damaged item',
+                createdAt: now,
+              } satisfies RefundChangeDto,
+            ],
+            nextCursor: '2026-12-09T11:05:00Z',
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end('{}');
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+
+    const dir = makeTempDir();
+    const db = openPosDatabase(path.join(dir, 'pos.sqlite'));
+    const repo = new SqlitePosRepository(db);
+    try {
+      const connector = new ConnectorClient({
+        baseUrl: `http://127.0.0.1:${addr.port}`,
+        terminalId: 'till-2',
+        hmacSecret: 'sec',
+      });
+      const worker = new OutboxWorker(db, repo, connector, graClient);
+
+      // Run 1: remote times out -> cursor must NOT advance, submission marked UNKNOWN
+      const run1 = await worker.runOnce();
+      assert.equal(run1.refundsCreditNoted, 0);
+      assert.equal(submitCalls, 1);
+      assert.equal(repo.getSyncCursor('refunds'), null);
+
+      // Run 2: reconciles via reconcileCreditNote without calling submitCreditNote again,
+      // commits processed_refunds + audit log atomically, and advances cursor.
+      const run2 = await worker.runOnce();
+      assert.equal(run2.refundsCreditNoted, 1);
+      assert.equal(submitCalls, 1, 'Must reconcile instead of submitting a duplicate credit note');
+      assert.equal(repo.getSyncCursor('refunds'), '2026-12-09T11:05:00Z');
+      const processed = db.prepare('SELECT sdc_id FROM processed_refunds WHERE wc_refund_id = 501').get() as
+        | { sdc_id: string }
+        | undefined;
+      assert.ok(processed?.sdc_id.startsWith('SDC-CN-RECON-'));
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       db.close();

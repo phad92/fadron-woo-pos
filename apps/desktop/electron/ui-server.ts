@@ -138,7 +138,10 @@ function sendJson(
 export function createPosUiServer(opts: UiServerOptions): http.Server {
   let activeShiftId: string | null = null;
   let integrityIncidentLogged = false;
-  const terminalId = opts.terminalId || 'till-1';
+  const terminalId = (opts.terminalId ?? 'till-1').trim();
+  if (!/^[a-z0-9][a-z0-9_-]{1,31}$/i.test(terminalId)) {
+    throw new Error(`Invalid terminalId "${terminalId}"`);
+  }
   const sessionIdleTimeoutMs = opts.sessionIdleTimeoutMs ?? DEFAULT_SESSION_IDLE_MS;
   const now = opts.now ?? Date.now;
   const sessions = new Map<string, PosSession>();
@@ -348,6 +351,8 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
         const products = opts.repo.searchProducts('', 200);
         const pendingOutbox = await opts.repo.getPendingOutboxCount();
         const pricesIncludeTax = opts.repo.getSetting('prices_include_tax') !== 'false';
+        const lastCatalogueSyncAt = opts.repo.getSyncCursor('products');
+        const printerName = opts.getPrinterSettings().printerName;
         const shiftState = inspectTerminalShiftState();
         const effectiveActiveShiftId =
           !shiftState.integrityError &&
@@ -370,9 +375,12 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
           res,
           200,
           {
+            terminalId,
             products,
             pendingOutbox,
             pricesIncludeTax,
+            lastCatalogueSyncAt,
+            printerName,
             activeShiftId: effectiveActiveShiftId,
             recoverableShift,
             shiftIntegrityError: shiftState.integrityError,

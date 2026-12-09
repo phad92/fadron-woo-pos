@@ -76,6 +76,7 @@
               autocomplete="off"
               autofocus
             />
+            <span class="badge badge-muted" id="last-sync-pill">Sync: Never</span>
             <button type="button" class="btn btn-ghost" id="clear-search-btn">Clear</button>
           </div>
           <div class="product-grid" id="product-grid" aria-live="polite"></div>
@@ -118,8 +119,20 @@
     <main class="view" id="view-sales">
       <section class="panel">
         <div class="panel-head">
-          <h2>Local Sales &amp; Hash-Chain Ledger</h2>
-          <button type="button" class="btn btn-ghost btn-sm" id="refresh-sales-btn">Refresh</button>
+          <h2>Local Sales &amp; Reconciliation Ledger</h2>
+          <div class="panel-actions">
+            <button type="button" class="btn btn-primary btn-sm" id="sales-sync-btn">Sync &amp; Retry Pending</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="refresh-sales-btn">Refresh</button>
+          </div>
+        </div>
+        <div class="reconcile-toolbar">
+          <div class="filter-pills" id="sales-filter-pills">
+            <button type="button" class="btn btn-sm btn-primary" data-sales-filter="ALL">All (<span id="cnt-sales-all">0</span>)</button>
+            <button type="button" class="btn btn-sm btn-ghost" data-sales-filter="PENDING">Pending (<span id="cnt-sales-pending">0</span>)</button>
+            <button type="button" class="btn btn-sm btn-ghost" data-sales-filter="SYNCED">Synced (<span id="cnt-sales-synced">0</span>)</button>
+            <button type="button" class="btn btn-sm btn-ghost" data-sales-filter="QUARANTINED">Quarantined (<span id="cnt-sales-quarantined">0</span>)</button>
+          </div>
+          <input type="search" id="sales-search" class="search-input search-input-sm" placeholder="Filter by receipt # or WC order #" />
         </div>
         <div class="table-wrap">
           <table class="data-table">
@@ -259,6 +272,12 @@
             <button type="button" class="btn btn-ghost" data-hw-test="test-drawer">Test Drawer Kick</button>
           </div>
         </section>
+
+        <section class="panel">
+          <h2>Guided Terminal Setup Checklist</h2>
+          <p class="muted">Confirm terminal readiness before starting live counter sales.</p>
+          <ul class="setup-checklist" id="setup-checklist"></ul>
+        </section>
       </div>
     </main>
   </div>
@@ -277,6 +296,21 @@
     <label class="field-label">Cash Received (GHS)
       <input type="number" step="0.01" min="0" id="tender-received" autofocus />
     </label>
+    <div class="tender-keypad" id="tender-keypad">
+      <button type="button" class="btn btn-ghost keypad-btn" data-key="7">7</button>
+      <button type="button" class="btn btn-ghost keypad-btn" data-key="8">8</button>
+      <button type="button" class="btn btn-ghost keypad-btn" data-key="9">9</button>
+      <button type="button" class="btn btn-ghost keypad-btn" data-key="4">4</button>
+      <button type="button" class="btn btn-ghost keypad-btn" data-key="5">5</button>
+      <button type="button" class="btn btn-ghost keypad-btn" data-key="6">6</button>
+      <button type="button" class="btn btn-ghost keypad-btn" data-key="1">1</button>
+      <button type="button" class="btn btn-ghost keypad-btn" data-key="2">2</button>
+      <button type="button" class="btn btn-ghost keypad-btn" data-key="3">3</button>
+      <button type="button" class="btn btn-ghost keypad-btn" data-key="0">0</button>
+      <button type="button" class="btn btn-ghost keypad-btn" data-key=".">.</button>
+      <button type="button" class="btn btn-ghost keypad-btn" data-key="BACK">⌫</button>
+      <button type="button" class="btn btn-ghost keypad-btn keypad-clear" data-key="CLEAR">Clear</button>
+    </div>
     <div class="tender-change-box">
       <span>Change Due</span>
       <strong class="mono" id="tender-change">GHS 0.00</strong>

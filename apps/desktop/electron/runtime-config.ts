@@ -25,6 +25,9 @@ export function resolveRuntimeConfig(env: NodeJS.ProcessEnv): ResolvedRuntimeCon
   const mode: RuntimeEnvironment = env.WOOPOS_ENV === 'production' ? 'production' : 'development';
   const port = Number(env.WOOPOS_UI_PORT ?? 4173);
   const terminalId = (env.WOOPOS_TERMINAL_ID ?? 'till-1').trim();
+  if (!/^[a-z0-9][a-z0-9_-]{1,31}$/i.test(terminalId)) {
+    throw new Error(`Invalid WOOPOS_TERMINAL_ID "${terminalId}": must be 2-32 alphanumeric/dash/underscore characters`);
+  }
 
   if (mode === 'production') {
     const missing: string[] = [];

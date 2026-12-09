@@ -402,6 +402,21 @@ export class GraFiscalService {
         )
         .run(refund.wcRefundId, refund.saleId, res.sdcId, new Date().toISOString());
       this.recordFiscalAudit(refund.saleId, 'CREDIT_NOTE', { sdcId: res.sdcId, qrPayload: res.qrPayload });
+      this.db
+        .prepare(
+          `INSERT INTO local_audit_logs (id, actor_id, action, payload, created_at)
+           VALUES (?, 'system', 'GRA_CREDIT_NOTE', ?, ?)`,
+        )
+        .run(
+          crypto.randomUUID(),
+          JSON.stringify({
+            wcRefundId: refund.wcRefundId,
+            saleId: refund.saleId,
+            amountMinor: refund.amountMinor,
+            sdcId: res.sdcId,
+          }),
+          new Date().toISOString(),
+        );
       this.db.exec('COMMIT');
     } catch (err) {
       this.db.exec('ROLLBACK');

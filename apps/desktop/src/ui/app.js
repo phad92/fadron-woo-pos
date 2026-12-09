@@ -144,6 +144,13 @@ function renderProducts(filter = '') {
     skuEl.className = 'product-sku';
     skuEl.textContent = `${p.sku || 'NO-SKU'}${p.stockQuantity !== null ? ` · Stock: ${p.stockQuantity}` : ''}`;
 
+    if (p.manageStock && p.stockQuantity !== null && p.stockQuantity <= 5) {
+      const stockBadge = document.createElement('span');
+      stockBadge.className = p.stockQuantity <= 0 ? 'badge badge-danger stock-badge' : 'badge badge-warn stock-badge';
+      stockBadge.textContent = p.stockQuantity <= 0 ? 'Out of stock' : `Low stock (${p.stockQuantity})`;
+      btn.appendChild(stockBadge);
+    }
+
     const priceEl = document.createElement('div');
     priceEl.className = 'product-price mono';
     priceEl.textContent = fmt(p.priceMinor);
@@ -247,6 +254,13 @@ async function refreshState() {
     ? `${state.activeCashier.name} (${state.activeCashier.role})`
     : 'Cashier: Locked';
   document.getElementById('outbox-pill').textContent = `Outbox: ${data.pendingOutbox} pending`;
+  const lastSyncEl = document.getElementById('last-sync-pill');
+  if (lastSyncEl) {
+    lastSyncEl.textContent = data.lastCatalogueSyncAt
+      ? `Sync: ${new Date(data.lastCatalogueSyncAt).toLocaleTimeString()}`
+      : 'Sync: Never';
+  }
+  renderSetupChecklist(data);
   document.getElementById('shift-pill').textContent = state.shiftIntegrityError
     ? 'Shift: Integrity Error'
     : data.activeShiftId
@@ -313,15 +327,44 @@ async function refreshState() {
   }
 }
 
-async function loadSales() {
-  const { sales } = await api('/api/sales');
+let currentSalesFilter = 'ALL';
+let cachedSales = [];
+
+function renderSalesTable() {
   const tbody = document.getElementById('sales-tbody');
-  if (sales.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="8" class="empty-state">No local sales recorded yet.</td></tr>';
+  const q = (document.getElementById('sales-search')?.value || '').trim().toLowerCase();
+
+  const counts = {
+    ALL: cachedSales.length,
+    PENDING: cachedSales.filter((s) => s.syncStatus === 'PENDING').length,
+    SYNCED: cachedSales.filter((s) => s.syncStatus === 'SYNCED').length,
+    QUARANTINED: cachedSales.filter((s) => s.syncStatus === 'FAILED' || s.syncStatus === 'QUARANTINED').length,
+  };
+  document.getElementById('cnt-sales-all').textContent = String(counts.ALL);
+  document.getElementById('cnt-sales-pending').textContent = String(counts.PENDING);
+  document.getElementById('cnt-sales-synced').textContent = String(counts.SYNCED);
+  document.getElementById('cnt-sales-quarantined').textContent = String(counts.QUARANTINED);
+
+  const filtered = [...cachedSales].reverse().filter((s) => {
+    if (currentSalesFilter === 'PENDING' && s.syncStatus !== 'PENDING') return false;
+    if (currentSalesFilter === 'SYNCED' && s.syncStatus !== 'SYNCED') return false;
+    if (currentSalesFilter === 'QUARANTINED' && s.syncStatus !== 'FAILED' && s.syncStatus !== 'QUARANTINED') {
+      return false;
+    }
+    if (q) {
+      const matchRcpt = s.receiptNumber.toLowerCase().includes(q);
+      const matchOrder = s.wcOrderId ? String(s.wcOrderId).includes(q) : false;
+      if (!matchRcpt && !matchOrder) return false;
+    }
+    return true;
+  });
+
+  if (filtered.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="8" class="empty-state">No matching sales records.</td></tr>';
     return;
   }
   tbody.innerHTML = '';
-  for (const s of [...sales].reverse()) {
+  for (const s of filtered) {
     const syncClass = s.syncStatus === 'SYNCED' ? 'badge-ok' : s.syncStatus === 'FAILED' ? 'badge-danger' : 'badge-warn';
     const tr = document.createElement('tr');
     tr.innerHTML = `
@@ -346,6 +389,54 @@ async function loadSales() {
     tbody.appendChild(tr);
   }
 }
+
+function renderSetupChecklist(data) {
+  const list = document.getElementById('setup-checklist');
+  if (!list) return;
+  const items = [
+    { label: `Terminal ID configured (${data.terminalId || 'unknown'})`, ok: Boolean(data.terminalId) },
+    { label: 'Cashier authenticated', ok: Boolean(data.activeCashier) },
+    {
+      label: data.lastCatalogueSyncAt
+        ? `Catalogue synced (${new Date(data.lastCatalogueSyncAt).toLocaleString()})`
+        : 'Catalogue synced',
+      ok: Boolean(data.lastCatalogueSyncAt),
+    },
+    { label: `Printer configured (${data.printerName || 'None'})`, ok: Boolean(data.printerName) },
+    { label: 'Active shift open for register', ok: Boolean(data.activeShiftId) },
+  ];
+  list.innerHTML = '';
+  for (const item of items) {
+    const li = document.createElement('li');
+    li.className = item.ok ? 'checklist-item is-ok' : 'checklist-item';
+    li.textContent = `${item.ok ? '✓' : '○'} ${item.label}`;
+    list.appendChild(li);
+  }
+}
+
+async function loadSales() {
+  const { sales } = await api('/api/sales');
+  cachedSales = sales;
+  renderSalesTable();
+}
+
+for (const pill of document.querySelectorAll('[data-sales-filter]')) {
+  pill.addEventListener('click', () => {
+    currentSalesFilter = pill.dataset.salesFilter || 'ALL';
+    for (const p of document.querySelectorAll('[data-sales-filter]')) {
+      p.classList.toggle('btn-primary', p === pill);
+      p.classList.toggle('btn-ghost', p !== pill);
+    }
+    renderSalesTable();
+  });
+}
+document.getElementById('sales-search')?.addEventListener('input', renderSalesTable);
+document.getElementById('sales-sync-btn')?.addEventListener('click', async () => {
+  const res = await api('/api/sync', { method: 'POST' });
+  showToast(`Sync complete: ${res.synced ?? 0} outbox items synced.`);
+  await loadSales();
+  await refreshState();
+});
 
 async function loadUsers() {
   const { users } = await api('/api/users');
@@ -530,7 +621,7 @@ document.getElementById('charge-btn').addEventListener('click', () => {
   tenderReceived.value = (dueMinor / 100).toFixed(2);
   const quick = document.getElementById('quick-cash');
   quick.innerHTML = '';
-  for (const val of [dueMinor, 5000, 10000, 20000, 50000]) {
+  for (const val of [dueMinor, 1000, 2000, 5000, 10000, 20000]) {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'btn btn-ghost btn-sm mono';
@@ -544,6 +635,23 @@ document.getElementById('charge-btn').addEventListener('click', () => {
   updateChangeDisplay();
   tenderDialog.showModal();
 });
+for (const keyBtn of document.querySelectorAll('#tender-keypad [data-key]')) {
+  keyBtn.addEventListener('click', () => {
+    const k = keyBtn.dataset.key;
+    let cur = String(tenderReceived.value || '');
+    if (k === 'CLEAR') {
+      cur = '';
+    } else if (k === 'BACK') {
+      cur = cur.slice(0, -1);
+    } else if (k === '.') {
+      if (!cur.includes('.')) cur = (cur || '0') + '.';
+    } else {
+      cur += k;
+    }
+    tenderReceived.value = cur;
+    updateChangeDisplay();
+  });
+}
 tenderReceived.addEventListener('input', updateChangeDisplay);
 document.getElementById('tender-cancel-btn').addEventListener('click', () => tenderDialog.close());
 

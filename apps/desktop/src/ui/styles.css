@@ -471,3 +471,65 @@ dialog h1 { margin: 0; font-size: 1.15rem; }
 .auth-pin-field {
   margin-block-start: 0.65rem;
 }
+
+.stock-badge {
+  margin-top: 0.25rem;
+  align-self: flex-start;
+}
+
+.reconcile-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.75rem;
+}
+
+.filter-pills,
+.panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
+}
+
+.search-input-sm {
+  max-width: 260px;
+}
+
+.tender-keypad {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.45rem;
+  margin: 0.75rem 0;
+}
+
+.keypad-btn {
+  min-height: 44px;
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+
+.keypad-clear {
+  grid-column: span 3;
+}
+
+.setup-checklist {
+  list-style: none;
+  padding: 0;
+  margin: 0.5rem 0 0;
+  display: grid;
+  gap: 0.45rem;
+}
+
+.checklist-item {
+  padding: 0.45rem 0.65rem;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 0.9rem;
+}
+
+.checklist-item.is-ok {
+  color: #34d399;
+}

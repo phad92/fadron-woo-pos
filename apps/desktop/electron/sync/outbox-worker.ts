@@ -191,13 +191,7 @@ export class OutboxWorker {
           continue;
         }
         try {
-          const cn = await this.fiscalService.submitCreditNoteIdempotent(refund);
-          this.repo.appendAuditLog('system', 'GRA_CREDIT_NOTE', {
-            wcRefundId: refund.wcRefundId,
-            saleId: refund.saleId,
-            amountMinor: refund.amountMinor,
-            sdcId: cn.sdcId,
-          });
+          await this.fiscalService.submitCreditNoteIdempotent(refund);
           count++;
         } catch {
           // Stop advancing cursor so failed refund is retried next run,
