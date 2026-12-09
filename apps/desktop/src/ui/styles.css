@@ -169,6 +169,7 @@ html, body {
 
 .view { grid-area: main; display: none; min-block-size: 0; padding: 1rem 1.25rem; overflow: auto; }
 .view.is-active { display: block; }
+.view.is-active > * + * { margin-block-start: 1rem; }
 
 .register-grid {
   display: grid;
@@ -652,15 +653,15 @@ dialog h1 { margin: 0; font-size: 1.15rem; }
 
 .catalog-stats {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-  gap: 0.75rem;
-  margin: 0.75rem 0 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+  gap: 1rem;
+  margin: 1rem 0 1.25rem;
 }
 
 .stat-card {
   border: 1px solid var(--border);
   border-radius: 10px;
-  padding: 0.85rem 1rem;
+  padding: 1.1rem 1.25rem;
   background: rgba(255, 255, 255, 0.02);
 }
 
@@ -750,4 +751,101 @@ dialog h1 { margin: 0; font-size: 1.15rem; }
 .page-ellipsis {
   padding-inline: 0.25rem;
   font-size: 0.85rem;
+}
+
+.sort-btn {
+  background: transparent;
+  border: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.sort-btn:hover {
+  color: #34d399;
+}
+
+.sort-ind {
+  font-size: 0.7rem;
+  opacity: 0.85;
+}
+
+.icon-btn {
+  padding: 0.4rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 32px;
+  min-height: 32px;
+}
+
+.stat-sub {
+  font-size: 0.78rem;
+  margin-top: 0.25rem;
+}
+
+.adv-filters {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.65rem 0.85rem;
+  margin-bottom: 0.85rem;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.adv-filters summary {
+  cursor: pointer;
+  font-size: 0.85rem;
+  font-weight: 600;
+  opacity: 0.85;
+}
+
+.adv-filter-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 0.65rem;
+  margin-top: 0.65rem;
+  align-items: end;
+}
+
+.adv-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.78rem;
+}
+
+.adv-field span {
+  opacity: 0.75;
+}
+
+.adv-field input,
+.adv-field select {
+  padding: 0.4rem 0.55rem;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 0.85rem;
+}
+
+.adv-field-actions {
+  align-items: flex-start;
+}
+
+.side-nav .tab-btn {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.nav-icon {
+  flex-shrink: 0;
+  opacity: 0.82;
 }

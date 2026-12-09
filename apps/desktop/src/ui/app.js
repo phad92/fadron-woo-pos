@@ -27,9 +27,15 @@ for (const evName of ['pointerdown', 'keydown', 'touchstart']) {
 
 // Theme toggle (persisted in localStorage)
 const themeBtn = document.getElementById('theme-toggle-btn');
+const SUN_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>';
+const MOON_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>';
+
 function applyTheme(theme) {
   document.documentElement.dataset.theme = theme;
-  themeBtn.textContent = theme === 'light' ? 'Dark Mode' : 'Light Mode';
+  themeBtn.innerHTML = theme === 'light' ? MOON_ICON : SUN_ICON;
+  const label = theme === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode';
+  themeBtn.title = label;
+  themeBtn.setAttribute('aria-label', label);
   localStorage.setItem('woopos_theme', theme);
 }
 applyTheme(localStorage.getItem('woopos_theme') || 'dark');
@@ -76,21 +82,25 @@ async function api(path, options = {}) {
   return data;
 }
 
-function computeLineTax(unitPriceMinor, qty, discountMinor = 0) {
+function computeLineTax(unitPriceMinor, qty, discountMinor = 0, taxClass = 'standard') {
   const subtotal = unitPriceMinor * qty;
   const base = Math.max(0, subtotal - discountMinor);
-  let net, total;
-  if (state.pricesIncludeTax) {
-    total = base;
-    net = Math.round(base / 1.2);
-  } else {
-    net = base;
-    total = Math.round(base * 1.2);
+  if (taxClass === 'exempt' || taxClass === 'zero-rate' || base === 0) {
+    return { net: base, nhil: 0, getfund: 0, vat: 0, total: base };
   }
-  const taxTotal = total - net;
-  const nhil = Math.round(taxTotal * 0.125);
-  const getfund = Math.round(taxTotal * 0.125);
-  const vat = taxTotal - nhil - getfund;
+  if (state.pricesIncludeTax) {
+    const approxNet = Math.round(base / 1.2);
+    const nhil = Math.round(approxNet * 0.025);
+    const getfund = Math.round(approxNet * 0.025);
+    const vat = Math.round(approxNet * 0.15);
+    const net = base - nhil - getfund - vat;
+    return { net, nhil, getfund, vat, total: base };
+  }
+  const net = base;
+  const nhil = Math.round(net * 0.025);
+  const getfund = Math.round(net * 0.025);
+  const vat = Math.round(net * 0.15);
+  const total = net + nhil + getfund + vat;
   return { net, nhil, getfund, vat, total };
 }
 
@@ -125,7 +135,7 @@ function renderCategoryChips() {
 function renderProducts(filter = '') {
   const grid = document.getElementById('product-grid');
   const q = filter.trim().toLowerCase();
-  const list = state.products.filter((p) => {
+  const filtered = state.products.filter((p) => {
     if (selectedCategory !== 'ALL' && (p.category || '').trim() !== selectedCategory) {
       return false;
     }
@@ -135,6 +145,19 @@ function renderProducts(filter = '') {
       p.sku.toLowerCase().includes(q) ||
       p.barcode.toLowerCase().includes(q)
     );
+  });
+
+  const regSort = document.getElementById('register-sort')?.value || 'name-asc';
+  const list = [...filtered].sort((a, b) => {
+    if (regSort === 'name-desc') return b.name.localeCompare(a.name);
+    if (regSort === 'price-asc') return a.priceMinor - b.priceMinor;
+    if (regSort === 'price-desc') return b.priceMinor - a.priceMinor;
+    if (regSort === 'stock-asc') {
+      const sa = a.stockQuantity === null ? Number.MAX_SAFE_INTEGER : a.stockQuantity;
+      const sb = b.stockQuantity === null ? Number.MAX_SAFE_INTEGER : b.stockQuantity;
+      return sa - sb;
+    }
+    return a.name.localeCompare(b.name);
   });
 
   if (list.length === 0) {
@@ -221,7 +244,7 @@ function renderCart() {
   } else {
     container.innerHTML = '';
     state.cart.forEach((item, idx) => {
-      const line = computeLineTax(item.unitPriceMinor, item.quantity);
+      const line = computeLineTax(item.unitPriceMinor, item.quantity, 0, item.taxClass);
       net += line.net;
       nhil += line.nhil;
       getfund += line.getfund;
@@ -289,9 +312,6 @@ async function refreshState() {
   state.authRequired = Boolean(data.authRequired);
   state.cashiers = data.cashiers || [];
 
-  document.getElementById('cashier-pill').textContent = state.activeCashier
-    ? `${state.activeCashier.name} (${state.activeCashier.role})`
-    : 'Cashier: Locked';
   const sbName = document.getElementById('sidebar-cashier-name');
   const sbRole = document.getElementById('sidebar-cashier-role');
   const sbAvatar = document.getElementById('sidebar-avatar');
@@ -318,6 +338,30 @@ async function refreshState() {
       : 'Sync: Never';
   }
   renderSetupChecklist(data);
+  if (data.syncSettings) {
+    const autoEl = document.getElementById('cfg-auto-sync');
+    const outEl = document.getElementById('cfg-outbox-sec');
+    const catEl = document.getElementById('cfg-catalogue-min');
+    if (autoEl) autoEl.checked = Boolean(data.syncSettings.autoSyncEnabled);
+    if (outEl) outEl.value = String(data.syncSettings.outboxIntervalSec ?? 30);
+    if (catEl) catEl.value = String(data.syncSettings.catalogueIntervalMin ?? 5);
+  }
+  if (data.shopSettings) {
+    const snEl = document.getElementById('cfg-shop-name');
+    const stEl = document.getElementById('cfg-shop-tin');
+    if (snEl && data.shopSettings.shopName) snEl.value = data.shopSettings.shopName;
+    if (stEl) stEl.value = data.shopSettings.shopTin ?? '';
+  }
+  if (data.connectorSettings) {
+    const urlEl = document.getElementById('cfg-wp-url');
+    const secEl = document.getElementById('cfg-wp-secret');
+    if (urlEl && data.connectorSettings.wpUrl) urlEl.value = data.connectorSettings.wpUrl;
+    if (secEl) {
+      secEl.placeholder = data.connectorSettings.hasHmacSecret
+        ? 'Configured (leave blank to keep existing key)'
+        : 'Enter terminal HMAC secret';
+    }
+  }
   document.getElementById('shift-pill').textContent = state.shiftIntegrityError
     ? 'Shift: Integrity Error'
     : data.activeShiftId
@@ -383,11 +427,48 @@ async function refreshState() {
     posShell.hidden = false;
     state.isIdleLocked = false;
     resetIdleTimer();
+    loadSales().catch(() => {});
   }
 }
 
 let currentSalesFilter = 'ALL';
 let cachedSales = [];
+let salesPageSize = 15;
+let salesPage = 1;
+let salesSortKey = 'seq';
+let salesSortDir = 'desc';
+
+function renderPaginationBar(prefix, totalItems, page, pageSize, onPageChange) {
+  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+  const safePage = Math.min(Math.max(1, page), totalPages);
+  const pageInfo = document.getElementById(`${prefix}-page-info`);
+  const prevBtn = document.getElementById(`${prefix}-prev-btn`);
+  const nextBtn = document.getElementById(`${prefix}-next-btn`);
+  const pageNumsEl = document.getElementById(`${prefix}-page-numbers`);
+  if (pageInfo) pageInfo.textContent = `Page ${safePage} of ${totalPages} (${totalItems} items)`;
+  if (prevBtn) prevBtn.disabled = safePage <= 1;
+  if (nextBtn) nextBtn.disabled = safePage >= totalPages;
+
+  if (pageNumsEl) {
+    pageNumsEl.innerHTML = '';
+    for (const token of getVisiblePageNumbers(safePage, totalPages)) {
+      if (token === '...') {
+        const span = document.createElement('span');
+        span.className = 'page-ellipsis muted';
+        span.textContent = '…';
+        pageNumsEl.appendChild(span);
+      } else {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = token === safePage ? 'btn btn-primary btn-sm page-num-btn' : 'btn btn-ghost btn-sm page-num-btn';
+        btn.textContent = String(token);
+        btn.addEventListener('click', () => onPageChange(token));
+        pageNumsEl.appendChild(btn);
+      }
+    }
+  }
+  return safePage;
+}
 
 function renderSalesTable() {
   const tbody = document.getElementById('sales-tbody');
@@ -404,11 +485,67 @@ function renderSalesTable() {
   document.getElementById('cnt-sales-synced').textContent = String(counts.SYNCED);
   document.getElementById('cnt-sales-quarantined').textContent = String(counts.QUARANTINED);
 
-  const filtered = [...cachedSales].reverse().filter((s) => {
+  const todayStr = new Date().toDateString();
+  const todaySales = cachedSales.filter((s) => s.createdAt && new Date(s.createdAt).toDateString() === todayStr);
+  const todayTotalMinor = todaySales.reduce((acc, s) => acc + (s.totalMinor || 0), 0);
+  const statTodayEl = document.getElementById('stat-sales-today');
+  const statTodayCntEl = document.getElementById('stat-sales-today-cnt');
+  const statPendingEl = document.getElementById('stat-sales-pending');
+  const statSyncedEl = document.getElementById('stat-sales-synced');
+  if (statTodayEl) statTodayEl.textContent = fmt(todayTotalMinor);
+  if (statTodayCntEl) {
+    statTodayCntEl.textContent = `${todaySales.length} completed ${todaySales.length === 1 ? 'sale' : 'sales'}`;
+  }
+  if (statPendingEl) statPendingEl.textContent = String(counts.PENDING);
+  if (statSyncedEl) statSyncedEl.textContent = String(counts.SYNCED);
+
+  const dateFrom = document.getElementById('sales-date-from')?.value || '';
+  const dateTo = document.getElementById('sales-date-to')?.value || '';
+  const statusSelect = document.getElementById('sales-status-select')?.value || 'ALL';
+  const receiptFilter = (document.getElementById('sales-receipt-filter')?.value || '').trim().toLowerCase();
+  const orderFilter = (document.getElementById('sales-order-filter')?.value || '').trim().toLowerCase();
+
+  const activeAdvCount =
+    (dateFrom ? 1 : 0) +
+    (dateTo ? 1 : 0) +
+    (statusSelect !== 'ALL' ? 1 : 0) +
+    (receiptFilter ? 1 : 0) +
+    (orderFilter ? 1 : 0);
+  const activeCntBadge = document.getElementById('sales-active-filter-cnt');
+  if (activeCntBadge) {
+    activeCntBadge.textContent = String(activeAdvCount);
+    activeCntBadge.hidden = activeAdvCount === 0;
+  }
+
+  const toLocalDateStr = (iso) => {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
+  const filtered = cachedSales.filter((s) => {
     if (currentSalesFilter === 'PENDING' && s.syncStatus !== 'PENDING') return false;
     if (currentSalesFilter === 'SYNCED' && s.syncStatus !== 'SYNCED') return false;
     if (currentSalesFilter === 'QUARANTINED' && s.syncStatus !== 'FAILED' && s.syncStatus !== 'QUARANTINED') {
       return false;
+    }
+    if (statusSelect !== 'ALL' && s.syncStatus !== statusSelect) {
+      return false;
+    }
+    if (dateFrom || dateTo) {
+      const localDate = toLocalDateStr(s.createdAt);
+      if (dateFrom && localDate < dateFrom) return false;
+      if (dateTo && localDate > dateTo) return false;
+    }
+    if (receiptFilter && !s.receiptNumber.toLowerCase().includes(receiptFilter)) {
+      return false;
+    }
+    if (orderFilter) {
+      const ordStr = s.wcOrderId ? String(s.wcOrderId).toLowerCase() : '';
+      if (!ordStr.includes(orderFilter)) return false;
     }
     if (q) {
       const matchRcpt = s.receiptNumber.toLowerCase().includes(q);
@@ -418,12 +555,36 @@ function renderSalesTable() {
     return true;
   });
 
-  if (filtered.length === 0) {
+  const dir = salesSortDir === 'asc' ? 1 : -1;
+  const sorted = [...filtered].sort((a, b) => {
+    if (salesSortKey === 'receipt') return a.receiptNumber.localeCompare(b.receiptNumber) * dir;
+    if (salesSortKey === 'total') return (a.totalMinor - b.totalMinor) * dir;
+    if (salesSortKey === 'status') return a.syncStatus.localeCompare(b.syncStatus) * dir;
+    if (salesSortKey === 'time') return (new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()) * dir;
+    return (a.receiptSeq - b.receiptSeq) * dir;
+  });
+
+  for (const btn of document.querySelectorAll('[data-sales-sort]')) {
+    const ind = btn.querySelector('.sort-ind');
+    if (!ind) continue;
+    ind.textContent = btn.dataset.salesSort === salesSortKey ? (salesSortDir === 'asc' ? '▲' : '▼') : '';
+  }
+
+  salesPage = renderPaginationBar('sales', sorted.length, salesPage, salesPageSize, (next) => {
+    salesPage = next;
+    renderSalesTable();
+  });
+
+  if (sorted.length === 0) {
     tbody.innerHTML = '<tr><td colspan="8" class="empty-state">No matching sales records.</td></tr>';
     return;
   }
+
+  const start = (salesPage - 1) * salesPageSize;
+  const pageItems = sorted.slice(start, start + salesPageSize);
+
   tbody.innerHTML = '';
-  for (const s of filtered) {
+  for (const s of pageItems) {
     const syncClass = s.syncStatus === 'SYNCED' ? 'badge-ok' : s.syncStatus === 'FAILED' ? 'badge-danger' : 'badge-warn';
     const tr = document.createElement('tr');
     tr.innerHTML = `
@@ -433,7 +594,7 @@ function renderSalesTable() {
       <td><span class="badge ${syncClass}">${s.syncStatus}</span></td>
       <td>${s.fiscalSdcId || s.fiscalStatus}</td>
       <td>${s.wcOrderId ? `#${s.wcOrderId}` : '—'}</td>
-      <td>${new Date(s.createdAt).toLocaleTimeString()}</td>
+      <td>${new Date(s.createdAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</td>
       <td>
         <button type="button" class="btn btn-ghost btn-sm" data-act="preview">Preview</button>
         <button type="button" class="btn btn-ghost btn-sm" data-act="reprint">Reprint</button>
@@ -473,10 +634,165 @@ function renderSetupChecklist(data) {
   }
 }
 
+function toLocalDateStr(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function renderDashboard() {
+  const todayStr = new Date().toDateString();
+  const weekCutoff = Date.now() - 7 * 24 * 3600 * 1000;
+
+  const todaySales = cachedSales.filter((s) => s.createdAt && new Date(s.createdAt).toDateString() === todayStr);
+  const weekSales = cachedSales.filter((s) => s.createdAt && new Date(s.createdAt).getTime() >= weekCutoff);
+  const todayMinor = todaySales.reduce((a, s) => a + (s.totalMinor || 0), 0);
+  const weekMinor = weekSales.reduce((a, s) => a + (s.totalMinor || 0), 0);
+  const pendingCnt = cachedSales.filter((s) => s.syncStatus === 'PENDING').length;
+  const syncedCnt = cachedSales.filter((s) => s.syncStatus === 'SYNCED').length;
+
+  const lowStockItems = state.products.filter(
+    (p) => p.manageStock && p.stockQuantity !== null && p.stockQuantity <= 5,
+  );
+  const outStockCnt = lowStockItems.filter((p) => p.stockQuantity <= 0).length;
+
+  const setText = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = val;
+  };
+  setText('dash-today-total', fmt(todayMinor));
+  setText('dash-today-cnt', `${todaySales.length} completed ${todaySales.length === 1 ? 'sale' : 'sales'}`);
+  setText('dash-week-total', fmt(weekMinor));
+  setText('dash-week-cnt', `${weekSales.length} completed ${weekSales.length === 1 ? 'sale' : 'sales'}`);
+  setText('dash-pending-cnt', String(pendingCnt));
+  setText('dash-synced-cnt', `${syncedCnt} synced to WooCommerce`);
+  setText('dash-low-stock', String(lowStockItems.length));
+  setText('dash-out-stock', `${outStockCnt} out of stock`);
+
+  const recentTbody = document.getElementById('dash-recent-sales');
+  if (recentTbody) {
+    const recent = [...cachedSales].reverse().slice(0, 5);
+    if (recent.length === 0) {
+      recentTbody.innerHTML = '<tr><td colspan="4" class="empty-state">No sales recorded yet.</td></tr>';
+    } else {
+      recentTbody.innerHTML = '';
+      for (const s of recent) {
+        const syncClass = s.syncStatus === 'SYNCED' ? 'badge-ok' : s.syncStatus === 'FAILED' ? 'badge-danger' : 'badge-warn';
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td class="mono">${s.receiptNumber}</td>
+          <td>${new Date(s.createdAt).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })}</td>
+          <td class="mono">${fmt(s.totalMinor)}</td>
+          <td><span class="badge ${syncClass}">${s.syncStatus}</span></td>
+        `;
+        recentTbody.appendChild(tr);
+      }
+    }
+  }
+
+  const lowTbody = document.getElementById('dash-low-stock-tbody');
+  if (lowTbody) {
+    if (lowStockItems.length === 0) {
+      lowTbody.innerHTML = '<tr><td colspan="3" class="empty-state">All tracked products are well stocked.</td></tr>';
+    } else {
+      lowTbody.innerHTML = '';
+      for (const p of [...lowStockItems].sort((a, b) => a.stockQuantity - b.stockQuantity).slice(0, 8)) {
+        const tr = document.createElement('tr');
+        const badgeClass = p.stockQuantity <= 0 ? 'badge-danger' : 'badge-warn';
+        tr.innerHTML = `
+          <td class="dash-prod-name"></td>
+          <td class="mono dash-prod-sku"></td>
+          <td><span class="badge ${badgeClass}">${p.stockQuantity}</span></td>
+        `;
+        tr.querySelector('.dash-prod-name').textContent = p.name;
+        tr.querySelector('.dash-prod-sku').textContent = p.sku || 'NO-SKU';
+        lowTbody.appendChild(tr);
+      }
+    }
+  }
+}
+
+function getFilteredReportSales() {
+  const from = document.getElementById('report-date-from')?.value || '';
+  const to = document.getElementById('report-date-to')?.value || '';
+  return cachedSales.filter((s) => {
+    if (!from && !to) return true;
+    const d = toLocalDateStr(s.createdAt);
+    if (from && d < from) return false;
+    if (to && d > to) return false;
+    return true;
+  });
+}
+
+function renderReports() {
+  const list = getFilteredReportSales();
+  let gross = 0, net = 0, nhil = 0, getfund = 0, vat = 0, signed = 0, pendingGra = 0;
+  const byDay = new Map();
+
+  for (const s of list) {
+    gross += s.totalMinor || 0;
+    net += s.netMinor || 0;
+    nhil += s.nhilMinor || 0;
+    getfund += s.getfundMinor || 0;
+    vat += s.vatMinor || 0;
+    if (s.fiscalStatus === 'SIGNED') signed++;
+    else pendingGra++;
+
+    const dayKey = toLocalDateStr(s.createdAt) || 'Unknown';
+    const cur = byDay.get(dayKey) || { count: 0, net: 0, nhil: 0, getfund: 0, vat: 0, gross: 0 };
+    cur.count += 1;
+    cur.net += s.netMinor || 0;
+    cur.nhil += s.nhilMinor || 0;
+    cur.getfund += s.getfundMinor || 0;
+    cur.vat += s.vatMinor || 0;
+    cur.gross += s.totalMinor || 0;
+    byDay.set(dayKey, cur);
+  }
+
+  const setText = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = val;
+  };
+  setText('report-tx-summary', `${list.length} ${list.length === 1 ? 'transaction' : 'transactions'}`);
+  setText('rep-gross', fmt(gross));
+  setText('rep-net', fmt(net));
+  setText('rep-nhil', fmt(nhil));
+  setText('rep-getfund', fmt(getfund));
+  setText('rep-vat', fmt(vat));
+  setText('rep-gra-ratio', `${signed} / ${pendingGra}`);
+
+  const tbody = document.getElementById('report-daily-tbody');
+  if (!tbody) return;
+  const days = Array.from(byDay.entries()).sort((a, b) => b[0].localeCompare(a[0]));
+  if (days.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="7" class="empty-state">No sales in selected date range.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = '';
+  for (const [day, agg] of days) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td class="mono">${day}</td>
+      <td class="mono">${agg.count}</td>
+      <td class="mono">${fmt(agg.net)}</td>
+      <td class="mono">${fmt(agg.nhil)}</td>
+      <td class="mono">${fmt(agg.getfund)}</td>
+      <td class="mono">${fmt(agg.vat)}</td>
+      <td class="mono">${fmt(agg.gross)}</td>
+    `;
+    tbody.appendChild(tr);
+  }
+}
+
 async function loadSales() {
   const { sales } = await api('/api/sales');
   cachedSales = sales;
   renderSalesTable();
+  renderDashboard();
+  renderReports();
 }
 
 for (const pill of document.querySelectorAll('[data-sales-filter]')) {
@@ -486,10 +802,83 @@ for (const pill of document.querySelectorAll('[data-sales-filter]')) {
       p.classList.toggle('btn-primary', p === pill);
       p.classList.toggle('btn-ghost', p !== pill);
     }
+    salesPage = 1;
     renderSalesTable();
   });
 }
-document.getElementById('sales-search')?.addEventListener('input', renderSalesTable);
+for (const btn of document.querySelectorAll('[data-sales-sort]')) {
+  btn.addEventListener('click', () => {
+    const key = btn.dataset.salesSort || 'seq';
+    if (salesSortKey === key) {
+      salesSortDir = salesSortDir === 'asc' ? 'desc' : 'asc';
+    } else {
+      salesSortKey = key;
+      salesSortDir = key === 'seq' || key === 'time' ? 'desc' : 'asc';
+    }
+    salesPage = 1;
+    renderSalesTable();
+  });
+}
+document.getElementById('sales-search')?.addEventListener('input', () => {
+  salesPage = 1;
+  renderSalesTable();
+});
+const salesFilterDialog = document.getElementById('sales-filter-dialog');
+document.getElementById('open-sales-filters-btn')?.addEventListener('click', () => {
+  salesFilterDialog?.showModal();
+});
+document.getElementById('sales-filter-close-btn')?.addEventListener('click', () => {
+  salesFilterDialog?.close();
+});
+document.getElementById('sales-apply-filters')?.addEventListener('click', () => {
+  salesPage = 1;
+  renderSalesTable();
+  salesFilterDialog?.close();
+});
+for (const id of ['sales-date-from', 'sales-date-to', 'sales-status-select', 'sales-receipt-filter', 'sales-order-filter']) {
+  document.getElementById(id)?.addEventListener('input', () => {
+    salesPage = 1;
+    renderSalesTable();
+  });
+  document.getElementById(id)?.addEventListener('change', () => {
+    salesPage = 1;
+    renderSalesTable();
+  });
+}
+document.getElementById('sales-clear-filters')?.addEventListener('click', () => {
+  currentSalesFilter = 'ALL';
+  for (const p of document.querySelectorAll('[data-sales-filter]')) {
+    p.classList.toggle('btn-primary', p.dataset.salesFilter === 'ALL');
+    p.classList.toggle('btn-ghost', p.dataset.salesFilter !== 'ALL');
+  }
+  for (const id of ['sales-search', 'sales-date-from', 'sales-date-to', 'sales-receipt-filter', 'sales-order-filter']) {
+    const el = document.getElementById(id);
+    if (el) el.value = '';
+  }
+  const stEl = document.getElementById('sales-status-select');
+  if (stEl) stEl.value = 'ALL';
+  salesPage = 1;
+  renderSalesTable();
+  salesFilterDialog?.close();
+});
+document.getElementById('sales-page-size')?.addEventListener('change', (e) => {
+  const val = Number(e.target.value);
+  if (Number.isInteger(val) && val > 0) {
+    salesPageSize = val;
+    salesPage = 1;
+    renderSalesTable();
+  }
+});
+document.getElementById('sales-prev-btn')?.addEventListener('click', () => {
+  if (salesPage > 1) {
+    salesPage -= 1;
+    renderSalesTable();
+  }
+});
+document.getElementById('sales-next-btn')?.addEventListener('click', () => {
+  salesPage += 1;
+  renderSalesTable();
+});
 document.getElementById('sales-sync-btn')?.addEventListener('click', async () => {
   const res = await api('/api/sync', { method: 'POST' });
   showToast(`Sync complete: ${res.synced ?? 0} outbox items synced.`);
@@ -499,6 +888,8 @@ document.getElementById('sales-sync-btn')?.addEventListener('click', async () =>
 
 let catalogPageSize = 15;
 let catalogPage = 1;
+let catalogSortKey = 'name';
+let catalogSortDir = 'asc';
 
 function getVisiblePageNumbers(current, total) {
   if (total <= 7) {
@@ -544,7 +935,7 @@ function renderCatalogPage() {
   }
 
   const q = (document.getElementById('catalog-search')?.value || '').trim().toLowerCase();
-  const list = q
+  const filtered = q
     ? state.products.filter(
         (p) =>
           p.name.toLowerCase().includes(q) ||
@@ -552,41 +943,31 @@ function renderCatalogPage() {
           p.barcode.toLowerCase().includes(q) ||
           (p.category || '').toLowerCase().includes(q),
       )
-    : state.products;
+    : [...state.products];
 
-  const totalPages = Math.max(1, Math.ceil(list.length / catalogPageSize));
-  if (catalogPage > totalPages) catalogPage = totalPages;
-  if (catalogPage < 1) catalogPage = 1;
-
-  const pageInfo = document.getElementById('catalog-page-info');
-  const prevBtn = document.getElementById('catalog-prev-btn');
-  const nextBtn = document.getElementById('catalog-next-btn');
-  const pageNumsEl = document.getElementById('catalog-page-numbers');
-  if (pageInfo) pageInfo.textContent = `Page ${catalogPage} of ${totalPages} (${list.length} items)`;
-  if (prevBtn) prevBtn.disabled = catalogPage <= 1;
-  if (nextBtn) nextBtn.disabled = catalogPage >= totalPages;
-
-  if (pageNumsEl) {
-    pageNumsEl.innerHTML = '';
-    for (const token of getVisiblePageNumbers(catalogPage, totalPages)) {
-      if (token === '...') {
-        const span = document.createElement('span');
-        span.className = 'page-ellipsis muted';
-        span.textContent = '…';
-        pageNumsEl.appendChild(span);
-      } else {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = token === catalogPage ? 'btn btn-primary btn-sm page-num-btn' : 'btn btn-ghost btn-sm page-num-btn';
-        btn.textContent = String(token);
-        btn.addEventListener('click', () => {
-          catalogPage = token;
-          renderCatalogPage();
-        });
-        pageNumsEl.appendChild(btn);
-      }
+  const dir = catalogSortDir === 'asc' ? 1 : -1;
+  const list = [...filtered].sort((a, b) => {
+    if (catalogSortKey === 'price') return (a.priceMinor - b.priceMinor) * dir;
+    if (catalogSortKey === 'stock') {
+      const sa = a.stockQuantity === null ? Number.MAX_SAFE_INTEGER : a.stockQuantity;
+      const sb = b.stockQuantity === null ? Number.MAX_SAFE_INTEGER : b.stockQuantity;
+      return (sa - sb) * dir;
     }
+    if (catalogSortKey === 'sku') return (a.sku || '').localeCompare(b.sku || '') * dir;
+    if (catalogSortKey === 'category') return (a.category || '').localeCompare(b.category || '') * dir;
+    return a.name.localeCompare(b.name) * dir;
+  });
+
+  for (const btn of document.querySelectorAll('[data-catalog-sort]')) {
+    const ind = btn.querySelector('.sort-ind');
+    if (!ind) continue;
+    ind.textContent = btn.dataset.catalogSort === catalogSortKey ? (catalogSortDir === 'asc' ? '▲' : '▼') : '';
   }
+
+  catalogPage = renderPaginationBar('catalog', list.length, catalogPage, catalogPageSize, (next) => {
+    catalogPage = next;
+    renderCatalogPage();
+  });
 
   if (list.length === 0) {
     tbody.innerHTML = '<tr><td colspan="5" class="empty-state">No matching products in local catalog.</td></tr>';
@@ -643,6 +1024,20 @@ function renderCatalogPage() {
   }
 }
 
+for (const btn of document.querySelectorAll('[data-catalog-sort]')) {
+  btn.addEventListener('click', () => {
+    const key = btn.dataset.catalogSort || 'name';
+    if (catalogSortKey === key) {
+      catalogSortDir = catalogSortDir === 'asc' ? 'desc' : 'asc';
+    } else {
+      catalogSortKey = key;
+      catalogSortDir = 'asc';
+    }
+    catalogPage = 1;
+    renderCatalogPage();
+  });
+}
+
 document.getElementById('catalog-search')?.addEventListener('input', () => {
   catalogPage = 1;
   renderCatalogPage();
@@ -671,21 +1066,42 @@ document.getElementById('products-sync-btn')?.addEventListener('click', async ()
   await refreshState();
 });
 
-async function loadUsers() {
-  const { users } = await api('/api/users');
+let cachedUsers = [];
+let usersSortKey = 'surname';
+let usersSortDir = 'asc';
+
+function renderUsersTable() {
   const tbody = document.getElementById('users-tbody');
-  if (users.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="6" class="empty-state">No cashiers cached yet.</td></tr>';
+  if (cachedUsers.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="7" class="empty-state">No cashiers cached yet.</td></tr>';
     return;
   }
+
+  const dir = usersSortDir === 'asc' ? 1 : -1;
+  const sorted = [...cachedUsers].sort((a, b) => {
+    if (usersSortKey === 'id') return a.id.localeCompare(b.id) * dir;
+    if (usersSortKey === 'othernames') return (a.othernames || a.name).localeCompare(b.othernames || b.name) * dir;
+    if (usersSortKey === 'phone') return (a.phone || '').localeCompare(b.phone || '') * dir;
+    if (usersSortKey === 'role') return a.role.localeCompare(b.role) * dir;
+    if (usersSortKey === 'status') return a.status.localeCompare(b.status) * dir;
+    return (a.surname || '').localeCompare(b.surname || '') * dir;
+  });
+
+  for (const btn of document.querySelectorAll('[data-users-sort]')) {
+    const ind = btn.querySelector('.sort-ind');
+    if (!ind) continue;
+    ind.textContent = btn.dataset.usersSort === usersSortKey ? (usersSortDir === 'asc' ? '▲' : '▼') : '';
+  }
+
   tbody.innerHTML = '';
-  for (const u of users) {
+  for (const u of sorted) {
     const isLocked = u.lockedUntil && Date.parse(u.lockedUntil) > Date.now();
     const badgeClass = u.status === 'revoked' ? 'badge-danger' : isLocked ? 'badge-warn' : 'badge-ok';
     const statusLabel = u.status === 'revoked' ? 'REVOKED' : isLocked ? 'LOCKED' : 'ACTIVE';
     const nextStatus = u.status === 'revoked' ? 'active' : 'revoked';
     const tr = document.createElement('tr');
     tr.innerHTML = `
+      <td class="mono">${u.id}</td>
       <td>${u.surname || '—'}</td>
       <td>${u.othernames || u.name}</td>
       <td class="mono">${u.phone || '—'}</td>
@@ -711,6 +1127,29 @@ async function loadUsers() {
     tbody.appendChild(tr);
   }
 }
+
+async function loadUsers() {
+  const { users } = await api('/api/users');
+  cachedUsers = users;
+  renderUsersTable();
+}
+
+for (const btn of document.querySelectorAll('[data-users-sort]')) {
+  btn.addEventListener('click', () => {
+    const key = btn.dataset.usersSort || 'surname';
+    if (usersSortKey === key) {
+      usersSortDir = usersSortDir === 'asc' ? 'desc' : 'asc';
+    } else {
+      usersSortKey = key;
+      usersSortDir = 'asc';
+    }
+    renderUsersTable();
+  });
+}
+
+document.getElementById('register-sort')?.addEventListener('change', () => {
+  renderProducts(document.getElementById('product-search').value);
+});
 
 const receiptDialog = document.getElementById('receipt-dialog');
 const receiptPrintBtn = document.getElementById('receipt-print-btn');
@@ -801,7 +1240,15 @@ for (const btn of document.querySelectorAll('.tab-btn')) {
     document.querySelectorAll('.view').forEach((v) => v.classList.remove('is-active'));
     btn.classList.add('is-active');
     document.getElementById(`view-${btn.dataset.tab}`).classList.add('is-active');
+    if (btn.dataset.tab === 'dashboard') {
+      renderDashboard();
+      loadSales().catch(() => {});
+    }
     if (btn.dataset.tab === 'sales') loadSales();
+    if (btn.dataset.tab === 'reports') {
+      renderReports();
+      loadSales().catch(() => {});
+    }
     if (btn.dataset.tab === 'users') loadUsers();
   });
 }
@@ -889,24 +1336,32 @@ tenderReceived.addEventListener('input', updateChangeDisplay);
 document.getElementById('tender-cancel-btn').addEventListener('click', () => tenderDialog.close());
 
 document.getElementById('confirm-sale-btn').addEventListener('click', async () => {
-  const receivedMinor = Math.round(Number(tenderReceived.value || 0) * 100);
-  const buyerName = document.getElementById('buyer-name').value.trim() || undefined;
-  const buyerTin = document.getElementById('buyer-tin').value.trim() || undefined;
-  const res = await api('/api/sales', {
-    method: 'POST',
-    body: JSON.stringify({ items: state.cart, receivedMinor, buyerName, buyerTin }),
-  });
-  tenderDialog.close();
-  state.cart = [];
-  document.getElementById('buyer-name').value = '';
-  document.getElementById('buyer-tin').value = '';
-  const statusNote =
-    res.printStatus === 'FAILED'
-      ? `PRINT FAILED (${res.printError || 'check printer'}) — use Reprint`
-      : res.sale.fiscalStatus;
-  showToast(`Sale ${res.sale.receiptNumber} saved! Change: ${fmt(res.changeMinor)} (${statusNote})`);
-  await refreshState();
-  await openReceiptPreview(res.sale.id, false);
+  const btn = document.getElementById('confirm-sale-btn');
+  btn.disabled = true;
+  try {
+    const receivedMinor = Math.round(Number(tenderReceived.value || 0) * 100);
+    const buyerName = document.getElementById('buyer-name').value.trim() || undefined;
+    const buyerTin = document.getElementById('buyer-tin').value.trim() || undefined;
+    const res = await api('/api/sales', {
+      method: 'POST',
+      body: JSON.stringify({ items: state.cart, receivedMinor, buyerName, buyerTin }),
+    });
+    tenderDialog.close();
+    state.cart = [];
+    document.getElementById('buyer-name').value = '';
+    document.getElementById('buyer-tin').value = '';
+    const statusNote =
+      res.printStatus === 'FAILED'
+        ? `PRINT FAILED (${res.printError || 'check printer'}) — use Reprint`
+        : res.sale.fiscalStatus;
+    showToast(`Sale ${res.sale.receiptNumber} saved! Change: ${fmt(res.changeMinor)} (${statusNote})`);
+    await refreshState();
+    await openReceiptPreview(res.sale.id, false);
+  } catch (err) {
+    showToast(err.message || 'Failed to complete sale');
+  } finally {
+    updateChangeDisplay();
+  }
 });
 
 // Shift controls
@@ -956,6 +1411,52 @@ document.getElementById('close-shift-btn').addEventListener('click', async () =>
 });
 
 // Hardware & Sync
+document.getElementById('sync-settings-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    await api('/api/sync/settings', {
+      method: 'POST',
+      body: JSON.stringify({
+        shopName: document.getElementById('cfg-shop-name').value.trim(),
+        shopTin: document.getElementById('cfg-shop-tin').value.trim(),
+        autoSyncEnabled: document.getElementById('cfg-auto-sync').checked,
+        outboxIntervalSec: Number(document.getElementById('cfg-outbox-sec').value || 30),
+        catalogueIntervalMin: Number(document.getElementById('cfg-catalogue-min').value || 5),
+      }),
+    });
+    showToast('Shop & auto-sync settings saved.');
+    await refreshState();
+  } catch (err) {
+    showToast(err.message);
+  }
+});
+
+document.getElementById('connector-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    const wpUrl = document.getElementById('cfg-wp-url').value.trim();
+    const hmacSecret = document.getElementById('cfg-wp-secret').value.trim();
+    await api('/api/sync/connection', {
+      method: 'POST',
+      body: JSON.stringify({ wpUrl, ...(hmacSecret ? { hmacSecret } : {}) }),
+    });
+    document.getElementById('cfg-wp-secret').value = '';
+    showToast('WooCommerce connection settings saved.');
+    await refreshState();
+  } catch (err) {
+    showToast(err.message);
+  }
+});
+
+document.getElementById('test-connection-btn')?.addEventListener('click', async () => {
+  try {
+    const res = await api('/api/sync/test', { method: 'POST', body: JSON.stringify({}) });
+    showToast(`Connection OK (Store time: ${new Date(res.serverTime).toLocaleTimeString()})`);
+  } catch (err) {
+    showToast(`Connection failed: ${err.message}`);
+  }
+});
+
 document.getElementById('printer-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   await api('/api/hardware/settings', {
@@ -987,6 +1488,47 @@ document.getElementById('sync-now-btn').addEventListener('click', async () => {
   await refreshState();
 });
 document.getElementById('refresh-sales-btn').addEventListener('click', loadSales);
+document.getElementById('refresh-dashboard-btn')?.addEventListener('click', () => {
+  loadSales();
+  refreshState();
+});
+document.getElementById('report-date-from')?.addEventListener('change', renderReports);
+document.getElementById('report-date-to')?.addEventListener('change', renderReports);
+document.getElementById('report-reset-dates')?.addEventListener('click', () => {
+  const f = document.getElementById('report-date-from');
+  const t = document.getElementById('report-date-to');
+  if (f) f.value = '';
+  if (t) t.value = '';
+  renderReports();
+});
+document.getElementById('export-report-csv')?.addEventListener('click', () => {
+  const rows = getFilteredReportSales();
+  const header = ['ReceiptSeq', 'ReceiptNumber', 'Date', 'NetGHS', 'NHIL_GHS', 'GETFund_GHS', 'VAT_GHS', 'TotalGHS', 'SyncStatus', 'FiscalStatus'];
+  const csvLines = [
+    header.join(','),
+    ...rows.map((s) =>
+      [
+        s.receiptSeq,
+        `"${s.receiptNumber}"`,
+        `"${s.createdAt}"`,
+        (s.netMinor / 100).toFixed(2),
+        (s.nhilMinor / 100).toFixed(2),
+        (s.getfundMinor / 100).toFixed(2),
+        (s.vatMinor / 100).toFixed(2),
+        (s.totalMinor / 100).toFixed(2),
+        s.syncStatus,
+        s.fiscalStatus,
+      ].join(','),
+    ),
+  ];
+  const blob = new Blob([csvLines.join('\n')], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `woopos-report-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+});
 document.getElementById('refresh-users-btn').addEventListener('click', loadUsers);
 document.getElementById('add-user-form').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -1078,8 +1620,7 @@ authPinInput.addEventListener('keydown', (e) => {
 });
 authDialog.addEventListener('cancel', (e) => e.preventDefault());
 document.getElementById('lock-btn').addEventListener('click', lockTerminal);
-document.getElementById('sidebar-lock-btn')?.addEventListener('click', lockTerminal);
-document.getElementById('signout-btn').addEventListener('click', signOutToLoginPage);
+document.getElementById('sidebar-signout-btn')?.addEventListener('click', signOutToLoginPage);
 document.getElementById('auth-signout-btn').addEventListener('click', signOutToLoginPage);
 
 refreshState().catch((err) => showToast(err.message));

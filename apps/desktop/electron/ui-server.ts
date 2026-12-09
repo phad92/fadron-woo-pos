@@ -7,6 +7,7 @@ import type { SqlitePosRepository } from '../local-db/sqlite-repository.js';
 import type { HardwareTestAction, PosController } from './ipc/pos-controller.js';
 import type { PrinterSettings } from './printing/escpos-receipt.js';
 import { deriveOfflinePinVerifier, type OfflineAuthService } from './security/offline-auth.js';
+import { createPosLogger, type PosLogger } from './logger.js';
 
 export interface UiServerOptions {
   db: DatabaseSync;
@@ -20,7 +21,11 @@ export interface UiServerOptions {
   uiDir: string;
   getPrinterSettings: () => PrinterSettings;
   updatePrinterSettings: (next: Partial<PrinterSettings>) => void;
+  getConnectorSettings?: () => { wpUrl: string | null; hasHmacSecret: boolean };
+  updateConnectorSettings?: (next: { wpUrl: string; hmacSecret?: string }) => void;
+  onTestConnection?: () => Promise<{ ok: boolean; serverTime?: string; error?: string }>;
   onSyncNow?: () => Promise<{ synced: number }>;
+  logger?: PosLogger;
 }
 
 const MAX_BODY_BYTES = 1024 * 1024; // 1 MB
@@ -142,6 +147,7 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
   if (!/^[a-z0-9][a-z0-9_-]{1,31}$/i.test(terminalId)) {
     throw new Error(`Invalid terminalId "${terminalId}"`);
   }
+  const logger = opts.logger ?? createPosLogger();
   const sessionIdleTimeoutMs = opts.sessionIdleTimeoutMs ?? DEFAULT_SESSION_IDLE_MS;
   const now = opts.now ?? Date.now;
   const sessions = new Map<string, PosSession>();
@@ -352,7 +358,20 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
         const pendingOutbox = await opts.repo.getPendingOutboxCount();
         const pricesIncludeTax = opts.repo.getSetting('prices_include_tax') !== 'false';
         const lastCatalogueSyncAt = opts.repo.getLastSyncAt('products') ?? opts.repo.getSyncCursor('products');
-        const printerName = opts.getPrinterSettings().printerName;
+        const printerSettings = opts.getPrinterSettings();
+        const printerName = printerSettings.printerName;
+        const syncSettings = {
+          autoSyncEnabled: opts.repo.getSetting('auto_sync_enabled') !== 'false',
+          outboxIntervalSec: Number(opts.repo.getSetting('outbox_interval_sec') ?? 30) || 30,
+          catalogueIntervalMin: Number(opts.repo.getSetting('catalogue_interval_min') ?? 5) || 5,
+        };
+        const shopSettings = {
+          shopName: printerSettings.shopName,
+          shopTin: printerSettings.shopTin ?? '',
+        };
+        const connectorSettings = opts.getConnectorSettings
+          ? opts.getConnectorSettings()
+          : { wpUrl: null, hasHmacSecret: Boolean(opts.terminalSecret) };
         const shiftState = inspectTerminalShiftState();
         const effectiveActiveShiftId =
           !shiftState.integrityError &&
@@ -381,6 +400,9 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
             pricesIncludeTax,
             lastCatalogueSyncAt,
             printerName,
+            syncSettings,
+            shopSettings,
+            connectorSettings,
             activeShiftId: effectiveActiveShiftId,
             recoverableShift,
             shiftIntegrityError: shiftState.integrityError,
@@ -749,6 +771,90 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
         return;
       }
 
+      if (req.method === 'POST' && pathname === '/api/sync/settings') {
+        const actor = requireSupervisor(req, res, 'POST /api/sync/settings');
+        if (!actor) return;
+        const body = await readJson(req);
+        const autoSyncEnabled = body.autoSyncEnabled !== false;
+        const outboxIntervalSec = Math.round(Number(body.outboxIntervalSec ?? 30));
+        const catalogueIntervalMin = Math.round(Number(body.catalogueIntervalMin ?? 5));
+        if (!Number.isInteger(outboxIntervalSec) || outboxIntervalSec < 10 || outboxIntervalSec > 3600) {
+          throw new RangeError('Outbox sync interval must be between 10 and 3600 seconds.');
+        }
+        if (!Number.isInteger(catalogueIntervalMin) || catalogueIntervalMin < 1 || catalogueIntervalMin > 1440) {
+          throw new RangeError('Catalogue sync interval must be between 1 and 1440 minutes.');
+        }
+
+        opts.repo.setSetting('auto_sync_enabled', String(autoSyncEnabled));
+        opts.repo.setSetting('outbox_interval_sec', String(outboxIntervalSec));
+        opts.repo.setSetting('catalogue_interval_min', String(catalogueIntervalMin));
+
+        const nextShopName = typeof body.shopName === 'string' ? body.shopName.trim() : '';
+        const nextShopTin = typeof body.shopTin === 'string' ? body.shopTin.trim() : '';
+        if (nextShopName || nextShopTin) {
+          opts.updatePrinterSettings({
+            ...(nextShopName ? { shopName: nextShopName } : {}),
+            ...(nextShopTin ? { shopTin: nextShopTin } : {}),
+          });
+        }
+
+        opts.repo.appendAuditLog(actor.id, 'SYNC_SETTINGS_UPDATED', {
+          autoSyncEnabled,
+          outboxIntervalSec,
+          catalogueIntervalMin,
+        });
+
+        const updatedPrinter = opts.getPrinterSettings();
+        sendJson(res, 200, {
+          syncSettings: { autoSyncEnabled, outboxIntervalSec, catalogueIntervalMin },
+          shopSettings: { shopName: updatedPrinter.shopName, shopTin: updatedPrinter.shopTin ?? '' },
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/sync/connection') {
+        const actor = requireSupervisor(req, res, 'POST /api/sync/connection');
+        if (!actor) return;
+        const body = await readJson(req);
+        const wpUrl = typeof body.wpUrl === 'string' ? body.wpUrl.trim() : '';
+        if (!wpUrl) {
+          throw new RangeError('Store WordPress URL is required.');
+        }
+        let parsed: URL;
+        try {
+          parsed = new URL(wpUrl);
+        } catch {
+          throw new RangeError('Invalid WordPress URL format.');
+        }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          throw new RangeError('WordPress URL must use http:// or https://.');
+        }
+        const hmacSecret = typeof body.hmacSecret === 'string' && body.hmacSecret.trim() ? body.hmacSecret.trim() : undefined;
+        opts.updateConnectorSettings?.({ wpUrl: wpUrl.replace(/\/+$/, ''), hmacSecret });
+        opts.repo.appendAuditLog(actor.id, 'CONNECTOR_SETTINGS_UPDATED', {
+          wpUrl: wpUrl.replace(/\/+$/, ''),
+          secretUpdated: Boolean(hmacSecret),
+        });
+        sendJson(res, 200, {
+          connectorSettings: opts.getConnectorSettings
+            ? opts.getConnectorSettings()
+            : { wpUrl: wpUrl.replace(/\/+$/, ''), hasHmacSecret: Boolean(hmacSecret || opts.terminalSecret) },
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/sync/test') {
+        const actor = requireSupervisor(req, res, 'POST /api/sync/test');
+        if (!actor) return;
+        if (!opts.onTestConnection) {
+          sendJson(res, 400, { ok: false, error: 'Connector is not configured.' });
+          return;
+        }
+        const result = await opts.onTestConnection();
+        sendJson(res, result.ok ? 200 : 400, result);
+        return;
+      }
+
       if (req.method === 'POST' && pathname === '/api/sync') {
         if (!requireCashier(req, res)) return;
         const result = opts.onSyncNow ? await opts.onSyncNow() : { synced: 0 };
@@ -770,7 +876,16 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
         sendJson(res, 400, { error: err.message });
         return;
       }
-      console.error('POS UI server error:', err);
+      if (
+        err instanceof Error &&
+        /^(Insufficient cash tender|Cannot complete sale|Active open shift|Shift |Product .* not (found|sellable)|Terminal .* already has an open shift)/.test(
+          err.message,
+        )
+      ) {
+        sendJson(res, 400, { error: err.message });
+        return;
+      }
+      logger.error(`${req.method ?? 'HTTP'} ${pathname}`, err);
       sendJson(res, 500, { error: 'Internal server error' });
     }
   });

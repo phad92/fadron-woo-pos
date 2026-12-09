@@ -43,24 +43,75 @@
       </div>
 
       <div class="status-pills">
-        <span class="pill" id="cashier-pill">Cashier: —</span>
         <span class="pill" id="shift-pill">Shift: Closed</span>
         <span class="pill pill-ok" id="outbox-pill">Outbox: 0 pending</span>
-        <button type="button" class="btn btn-ghost btn-sm" id="sync-now-btn">Sync Now</button>
-        <button type="button" class="btn btn-ghost btn-sm" id="theme-toggle-btn" title="Toggle Light / Dark theme">Light Mode</button>
-        <button type="button" class="btn btn-ghost btn-sm" id="lock-btn">Lock</button>
-        <button type="button" class="btn btn-danger-ghost btn-sm" id="signout-btn">Sign Out</button>
+        <button type="button" class="btn btn-ghost btn-sm icon-btn" id="sync-now-btn" title="Sync Now" aria-label="Sync Now">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="23 4 23 10 17 10"></polyline>
+            <polyline points="1 20 1 14 7 14"></polyline>
+            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+          </svg>
+        </button>
+        <button type="button" class="btn btn-ghost btn-sm icon-btn" id="theme-toggle-btn" title="Switch to Light Mode" aria-label="Toggle Light / Dark theme">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="5"></circle>
+            <line x1="12" y1="1" x2="12" y2="3"></line>
+            <line x1="12" y1="21" x2="12" y2="23"></line>
+            <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+            <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+            <line x1="1" y1="12" x2="3" y2="12"></line>
+            <line x1="21" y1="12" x2="23" y2="12"></line>
+            <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+            <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+          </svg>
+        </button>
+        <button type="button" class="btn btn-ghost btn-sm icon-btn" id="lock-btn" title="Lock Terminal" aria-label="Lock Terminal">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+          </svg>
+        </button>
       </div>
     </header>
 
     <aside class="sidebar" aria-label="POS Sections">
       <nav class="side-nav">
-        <button type="button" class="tab-btn is-active" data-tab="register">Register</button>
-        <button type="button" class="tab-btn" data-tab="sales">Sales &amp; Reprints</button>
-        <button type="button" class="tab-btn" data-tab="products">Products</button>
-        <button type="button" class="tab-btn" data-tab="shift">Shift &amp; Drawer</button>
-        <button type="button" class="tab-btn" data-tab="users">Cashiers</button>
-        <button type="button" class="tab-btn" data-tab="hardware">Hardware &amp; Sync</button>
+        <button type="button" class="tab-btn" data-tab="dashboard">
+          <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1"></rect><rect x="14" y="3" width="7" height="5" rx="1"></rect><rect x="14" y="12" width="7" height="9" rx="1"></rect><rect x="3" y="16" width="7" height="5" rx="1"></rect></svg>
+          <span>Dashboard</span>
+        </button>
+        <button type="button" class="tab-btn is-active" data-tab="register">
+          <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="21" r="1"></circle><circle cx="20" cy="21" r="1"></circle><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"></path></svg>
+          <span>Register</span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="sales">
+          <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1-2-1z"></path><path d="M8 7h8"></path><path d="M8 11h8"></path><path d="M8 15h5"></path></svg>
+          <span>Sales &amp; Reprints</span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="products">
+          <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path><polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline><line x1="12" y1="22.08" x2="12" y2="12"></line></svg>
+          <span>Products</span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="reports">
+          <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg>
+          <span>Reports</span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="shift">
+          <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"></rect><circle cx="12" cy="12" r="2"></circle><path d="M6 12h.01M18 12h.01"></path></svg>
+          <span>Shift &amp; Drawer</span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="users">
+          <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
+          <span>Cashiers</span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="hardware">
+          <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 6 2 18 2 18 9"></polyline><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path><rect x="6" y="14" width="12" height="8"></rect></svg>
+          <span>Hardware</span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="settings">
+          <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+          <span>Settings</span>
+        </button>
       </nav>
       <div class="sidebar-footer" id="sidebar-user-card">
         <div class="sidebar-user-meta">
@@ -70,14 +121,89 @@
             <div class="sidebar-user-role" id="sidebar-cashier-role">—</div>
           </div>
         </div>
-        <button type="button" class="btn btn-ghost btn-sm sidebar-lock-icon-btn" id="sidebar-lock-btn" title="Lock Terminal" aria-label="Lock Terminal">
+        <button type="button" class="btn btn-danger-ghost btn-sm sidebar-lock-icon-btn" id="sidebar-signout-btn" title="Sign Out" aria-label="Sign Out">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
-            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+            <polyline points="16 17 21 12 16 7"></polyline>
+            <line x1="21" y1="12" x2="9" y2="12"></line>
           </svg>
         </button>
       </div>
     </aside>
+
+    <!-- DASHBOARD VIEW -->
+    <main class="view" id="view-dashboard">
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Store Dashboard</h2>
+            <p class="muted">Live till performance, sync health, and low-stock alerts.</p>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" id="refresh-dashboard-btn">Refresh</button>
+        </div>
+        <div class="catalog-stats">
+          <div class="stat-card">
+            <div class="stat-label">Today's Sales</div>
+            <div class="stat-value mono" id="dash-today-total">GHS 0.00</div>
+            <div class="muted stat-sub" id="dash-today-cnt">0 completed sales</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Last 7 Days</div>
+            <div class="stat-value mono" id="dash-week-total">GHS 0.00</div>
+            <div class="muted stat-sub" id="dash-week-cnt">0 completed sales</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Sync Queue</div>
+            <div class="stat-value mono" id="dash-pending-cnt">0</div>
+            <div class="muted stat-sub" id="dash-synced-cnt">0 synced to WooCommerce</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Stock Alerts</div>
+            <div class="stat-value mono" id="dash-low-stock">0</div>
+            <div class="muted stat-sub" id="dash-out-stock">0 out of stock</div>
+          </div>
+        </div>
+      </section>
+
+      <div class="settings-grid">
+        <section class="panel">
+          <div class="panel-head">
+            <h3>Recent Sales</h3>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Receipt #</th>
+                  <th>Date &amp; Time</th>
+                  <th>Total</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="dash-recent-sales"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h3>Low Stock Watch (&le; 5)</h3>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Product</th>
+                  <th>SKU</th>
+                  <th>Stock</th>
+                </tr>
+              </thead>
+              <tbody id="dash-low-stock-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </main>
 
     <!-- REGISTER VIEW -->
     <main class="view is-active" id="view-register">
@@ -93,6 +219,13 @@
               autofocus
             />
             <span class="badge badge-muted" id="last-sync-pill">Sync: Never</span>
+            <select id="register-sort" class="page-size-select" aria-label="Sort products">
+              <option value="name-asc">Name A–Z</option>
+              <option value="name-desc">Name Z–A</option>
+              <option value="price-asc">Price Low–High</option>
+              <option value="price-desc">Price High–Low</option>
+              <option value="stock-asc">Stock Low–High</option>
+            </select>
             <button type="button" class="btn btn-ghost" id="clear-search-btn">Clear</button>
           </div>
           <div class="category-chips" id="category-chips" role="tablist" aria-label="Product categories"></div>
@@ -136,10 +269,30 @@
     <main class="view" id="view-sales">
       <section class="panel">
         <div class="panel-head">
-          <h2>Local Sales &amp; Reconciliation Ledger</h2>
+          <div>
+            <h2>Local Sales &amp; Reconciliation Ledger</h2>
+            <p class="muted">Every cash sale is saved locally before it leaves the till.</p>
+          </div>
           <div class="panel-actions">
             <button type="button" class="btn btn-primary btn-sm" id="sales-sync-btn">Sync &amp; Retry Pending</button>
             <button type="button" class="btn btn-ghost btn-sm" id="refresh-sales-btn">Refresh</button>
+          </div>
+        </div>
+        <div class="catalog-stats">
+          <div class="stat-card">
+            <div class="stat-label">Today's cash sales</div>
+            <div class="stat-value mono" id="stat-sales-today">GHS 0.00</div>
+            <div class="muted stat-sub" id="stat-sales-today-cnt">0 completed sales</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Waiting to sync</div>
+            <div class="stat-value mono" id="stat-sales-pending">0</div>
+            <div class="muted stat-sub">Safely stored on this till</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Reconciled</div>
+            <div class="stat-value mono" id="stat-sales-synced">0</div>
+            <div class="muted stat-sub">Confirmed WooCommerce orders</div>
           </div>
         </div>
         <div class="reconcile-toolbar">
@@ -149,24 +302,47 @@
             <button type="button" class="btn btn-sm btn-ghost" data-sales-filter="SYNCED">Synced (<span id="cnt-sales-synced">0</span>)</button>
             <button type="button" class="btn btn-sm btn-ghost" data-sales-filter="QUARANTINED">Quarantined (<span id="cnt-sales-quarantined">0</span>)</button>
           </div>
-          <input type="search" id="sales-search" class="search-input search-input-sm" placeholder="Filter by receipt # or WC order #" />
+          <div class="panel-actions">
+            <input type="search" id="sales-search" class="search-input search-input-sm" placeholder="Quick search receipt # or order #..." />
+            <button type="button" class="btn btn-ghost btn-sm" id="open-sales-filters-btn">Filters <span class="badge badge-muted" id="sales-active-filter-cnt" hidden>0</span></button>
+          </div>
         </div>
         <div class="table-wrap">
           <table class="data-table">
             <thead>
               <tr>
-                <th>Seq</th>
-                <th>Receipt #</th>
-                <th>Total</th>
-                <th>Status</th>
+                <th><button type="button" class="sort-btn" data-sales-sort="seq">Seq <span class="sort-ind">▼</span></button></th>
+                <th><button type="button" class="sort-btn" data-sales-sort="receipt">Receipt # <span class="sort-ind"></span></button></th>
+                <th><button type="button" class="sort-btn" data-sales-sort="total">Total <span class="sort-ind"></span></button></th>
+                <th><button type="button" class="sort-btn" data-sales-sort="status">Status <span class="sort-ind"></span></button></th>
                 <th>GRA E-VAT</th>
                 <th>WC Order</th>
-                <th>Time</th>
+                <th><button type="button" class="sort-btn" data-sales-sort="time">Date &amp; Time <span class="sort-ind"></span></button></th>
                 <th>Action</th>
               </tr>
             </thead>
             <tbody id="sales-tbody"></tbody>
           </table>
+        </div>
+        <div class="pagination-bar" id="sales-pagination">
+          <div class="pagination-left">
+            <span class="muted" id="sales-page-info">Page 1 of 1</span>
+            <label class="page-size-label muted">
+              Per page
+              <select id="sales-page-size" class="page-size-select">
+                <option value="10">10</option>
+                <option value="15" selected>15</option>
+                <option value="25">25</option>
+                <option value="50">50</option>
+                <option value="100">100</option>
+              </select>
+            </label>
+          </div>
+          <div class="panel-actions">
+            <button type="button" class="btn btn-ghost btn-sm" id="sales-prev-btn">Prev</button>
+            <div class="page-numbers" id="sales-page-numbers"></div>
+            <button type="button" class="btn btn-ghost btn-sm" id="sales-next-btn">Next</button>
+          </div>
         </div>
       </section>
     </main>
@@ -206,11 +382,11 @@
           <table class="data-table">
             <thead>
               <tr>
-                <th>Product</th>
-                <th>SKU / Barcode</th>
-                <th>Category</th>
-                <th>Price</th>
-                <th>Stock</th>
+                <th><button type="button" class="sort-btn" data-catalog-sort="name">Product <span class="sort-ind">▲</span></button></th>
+                <th><button type="button" class="sort-btn" data-catalog-sort="sku">SKU / Barcode <span class="sort-ind"></span></button></th>
+                <th><button type="button" class="sort-btn" data-catalog-sort="category">Category <span class="sort-ind"></span></button></th>
+                <th><button type="button" class="sort-btn" data-catalog-sort="price">Price <span class="sort-ind"></span></button></th>
+                <th><button type="button" class="sort-btn" data-catalog-sort="stock">Stock <span class="sort-ind"></span></button></th>
               </tr>
             </thead>
             <tbody id="catalog-tbody"></tbody>
@@ -235,6 +411,74 @@
             <div class="page-numbers" id="catalog-page-numbers"></div>
             <button type="button" class="btn btn-ghost btn-sm" id="catalog-next-btn">Next</button>
           </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- REPORTS VIEW -->
+    <main class="view" id="view-reports">
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Sales &amp; Ghana Act 1151 Tax Reports</h2>
+            <p class="muted">Tax breakdown (Net, NHIL 2.5%, GETFund 2.5%, VAT 15%) and daily totals.</p>
+          </div>
+          <div class="panel-actions">
+            <button type="button" class="btn btn-primary btn-sm" id="export-report-csv">Export CSV</button>
+          </div>
+        </div>
+
+        <div class="reconcile-toolbar">
+          <div class="panel-actions">
+            <label class="page-size-label muted">From <input type="date" id="report-date-from" class="page-size-select" /></label>
+            <label class="page-size-label muted">To <input type="date" id="report-date-to" class="page-size-select" /></label>
+            <button type="button" class="btn btn-ghost btn-sm" id="report-reset-dates">All Dates</button>
+          </div>
+          <span class="muted" id="report-tx-summary">0 transactions</span>
+        </div>
+
+        <div class="catalog-stats">
+          <div class="stat-card">
+            <div class="stat-label">Gross Sales</div>
+            <div class="stat-value mono" id="rep-gross">GHS 0.00</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Net Revenue</div>
+            <div class="stat-value mono" id="rep-net">GHS 0.00</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">NHIL (2.5%)</div>
+            <div class="stat-value mono" id="rep-nhil">GHS 0.00</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">GETFund (2.5%)</div>
+            <div class="stat-value mono" id="rep-getfund">GHS 0.00</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">VAT (15%)</div>
+            <div class="stat-value mono" id="rep-vat">GHS 0.00</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">GRA Signed / Pending</div>
+            <div class="stat-value mono" id="rep-gra-ratio">0 / 0</div>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Sales</th>
+                <th>Net</th>
+                <th>NHIL (2.5%)</th>
+                <th>GETFund (2.5%)</th>
+                <th>VAT (15%)</th>
+                <th>Gross Total</th>
+              </tr>
+            </thead>
+            <tbody id="report-daily-tbody"></tbody>
+          </table>
         </div>
       </section>
     </main>
@@ -271,11 +515,12 @@
             <table class="data-table">
               <thead>
                 <tr>
-                  <th>Surname</th>
-                  <th>Other Names</th>
-                  <th>Phone</th>
-                  <th>Role</th>
-                  <th>Status</th>
+                  <th><button type="button" class="sort-btn" data-users-sort="id">ID <span class="sort-ind"></span></button></th>
+                  <th><button type="button" class="sort-btn" data-users-sort="surname">Surname <span class="sort-ind">▲</span></button></th>
+                  <th><button type="button" class="sort-btn" data-users-sort="othernames">Other Names <span class="sort-ind"></span></button></th>
+                  <th><button type="button" class="sort-btn" data-users-sort="phone">Phone <span class="sort-ind"></span></button></th>
+                  <th><button type="button" class="sort-btn" data-users-sort="role">Role <span class="sort-ind"></span></button></th>
+                  <th><button type="button" class="sort-btn" data-users-sort="status">Status <span class="sort-ind"></span></button></th>
                   <th>Actions</th>
                 </tr>
               </thead>
@@ -357,6 +602,52 @@
             <button type="button" class="btn btn-ghost" data-hw-test="test-drawer">Test Drawer Kick</button>
           </div>
         </section>
+      </div>
+    </main>
+
+    <!-- DEDICATED SETTINGS VIEW -->
+    <main class="view" id="view-settings">
+      <div class="settings-grid">
+        <section class="panel">
+          <h2>Shop &amp; Auto-Sync Settings</h2>
+          <p class="muted">Configure receipt header details and background sync intervals (Supervisor/Admin only).</p>
+          <form id="sync-settings-form" class="form-grid">
+            <label>Shop Name (Receipt Header)
+              <input type="text" id="cfg-shop-name" value="WooPOS Ghana" required />
+            </label>
+            <label>Shop GRA TIN
+              <input type="text" id="cfg-shop-tin" value="C0001234567" />
+            </label>
+            <label class="checkbox-row">
+              <input type="checkbox" id="cfg-auto-sync" checked />
+              Enable Background Auto-Sync
+            </label>
+            <label>Outbox Order Sync Interval (seconds)
+              <input type="number" id="cfg-outbox-sec" min="10" max="3600" value="30" required />
+            </label>
+            <label>Catalogue Sync Interval (minutes)
+              <input type="number" id="cfg-catalogue-min" min="1" max="1440" value="5" required />
+            </label>
+            <button type="submit" class="btn btn-primary">Save Shop &amp; Sync Settings</button>
+          </form>
+        </section>
+
+        <section class="panel">
+          <h2>WooCommerce Sync Connection</h2>
+          <p class="muted">Products in, completed cash orders out. Keys are encrypted at rest on this till (Supervisor/Admin only).</p>
+          <form id="connector-form" class="form-grid">
+            <label>Store WordPress URL
+              <input type="url" id="cfg-wp-url" placeholder="https://shop.example.com or http://localhost:8887" required />
+            </label>
+            <label>Terminal HMAC Sync Key
+              <input type="password" id="cfg-wp-secret" placeholder="Enter terminal HMAC secret" autocomplete="off" />
+            </label>
+            <div class="card-actions">
+              <button type="submit" class="btn btn-primary">Save Sync Settings</button>
+              <button type="button" class="btn btn-ghost" id="test-connection-btn">Test Connection</button>
+            </div>
+          </form>
+        </section>
 
         <section class="panel">
           <h2>Guided Terminal Setup Checklist</h2>
@@ -366,6 +657,46 @@
       </div>
     </main>
   </div>
+
+  <!-- SALES ADVANCED FILTERS MODAL -->
+  <dialog id="sales-filter-dialog" aria-labelledby="sales-filter-title">
+    <div class="dialog-head">
+      <h1 id="sales-filter-title">Advanced Sales Filters</h1>
+      <button type="button" class="btn btn-ghost btn-sm" id="sales-filter-close-btn">Esc</button>
+    </div>
+    <div class="adv-filter-grid">
+      <label class="adv-field">
+        <span>From Date</span>
+        <input type="date" id="sales-date-from" />
+      </label>
+      <label class="adv-field">
+        <span>To Date</span>
+        <input type="date" id="sales-date-to" />
+      </label>
+      <label class="adv-field">
+        <span>Status</span>
+        <select id="sales-status-select">
+          <option value="ALL">All Statuses</option>
+          <option value="PENDING">Pending</option>
+          <option value="SYNCED">Synced</option>
+          <option value="FAILED">Failed</option>
+          <option value="QUARANTINED">Quarantined</option>
+        </select>
+      </label>
+      <label class="adv-field">
+        <span>Receipt #</span>
+        <input type="search" id="sales-receipt-filter" placeholder="e.g. POS-000001" />
+      </label>
+      <label class="adv-field">
+        <span>WC Order #</span>
+        <input type="search" id="sales-order-filter" placeholder="e.g. 1042" />
+      </label>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn-ghost" id="sales-clear-filters">Clear Filters</button>
+      <button type="button" class="btn btn-primary" id="sales-apply-filters">Apply Filters</button>
+    </div>
+  </dialog>
 
   <!-- CASH TENDER MODAL -->
   <dialog id="tender-dialog" aria-labelledby="tender-title">
