@@ -187,6 +187,11 @@ export function openPosDatabase(dbPath: string): DatabaseSync {
     db.exec("ALTER TABLE local_products ADD COLUMN category TEXT NOT NULL DEFAULT '';");
   }
 
+  const outboxCols = db.prepare('PRAGMA table_info(outbox_events)').all() as Array<{ name: string }>;
+  if (!outboxCols.some((c) => c.name === 'locked_until')) {
+    db.exec('ALTER TABLE outbox_events ADD COLUMN locked_until TEXT DEFAULT NULL;');
+  }
+
   const cashierCols = db.prepare('PRAGMA table_info(cached_cashiers)').all() as Array<{ name: string }>;
   if (!cashierCols.some((c) => c.name === 'surname')) {
     db.exec("ALTER TABLE cached_cashiers ADD COLUMN surname TEXT NOT NULL DEFAULT '';");

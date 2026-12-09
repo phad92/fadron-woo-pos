@@ -4,7 +4,7 @@ import http from 'node:http';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { SqlitePosRepository } from '../local-db/sqlite-repository.js';
-import type { HardwareTestAction, PosController } from './ipc/pos-controller.js';
+import type { CartItemInput, HardwareTestAction, PosController } from './ipc/pos-controller.js';
 import type { PrinterSettings } from './printing/escpos-receipt.js';
 import { deriveOfflinePinVerifier, type OfflineAuthService } from './security/offline-auth.js';
 import { createPosLogger, type PosLogger } from './logger.js';
@@ -614,16 +614,53 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
           return;
         }
         const body = await readJson(req);
+        if (!Array.isArray(body.items) || body.items.length === 0) {
+          throw new RangeError('items must be a non-empty array.');
+        }
+        const validatedItems: CartItemInput[] = body.items.map((raw, idx) => {
+          if (!raw || typeof raw !== 'object') {
+            throw new RangeError(`items[${idx}] must be an object.`);
+          }
+          const item = raw as Record<string, unknown>;
+          const wcProductId = Number(item.wcProductId);
+          const variationId = item.variationId === undefined ? 0 : Number(item.variationId);
+          const quantity = Number(item.quantity);
+          const discountMinor = item.discountMinor === undefined ? 0 : Number(item.discountMinor);
+          if (!Number.isInteger(wcProductId) || wcProductId <= 0) {
+            throw new RangeError(`items[${idx}].wcProductId must be a positive integer.`);
+          }
+          if (!Number.isInteger(variationId) || variationId < 0) {
+            throw new RangeError(`items[${idx}].variationId must be a non-negative integer.`);
+          }
+          if (!Number.isInteger(quantity) || quantity <= 0) {
+            throw new RangeError(`items[${idx}].quantity must be a positive integer.`);
+          }
+          if (!Number.isInteger(discountMinor) || discountMinor < 0) {
+            throw new RangeError(`items[${idx}].discountMinor must be a non-negative integer.`);
+          }
+          return { wcProductId, variationId, quantity, discountMinor };
+        });
+        const receivedMinor = Number(body.receivedMinor);
+        if (!Number.isInteger(receivedMinor) || receivedMinor < 0) {
+          throw new RangeError('receivedMinor must be a non-negative integer in minor units.');
+        }
+        const buyerName = typeof body.buyerName === 'string' && body.buyerName.trim()
+          ? body.buyerName.trim().slice(0, 120)
+          : undefined;
+        const buyerTin = typeof body.buyerTin === 'string' && body.buyerTin.trim()
+          ? body.buyerTin.trim().slice(0, 32)
+          : undefined;
+
         const pricesIncludeTax = opts.repo.getSetting('prices_include_tax') !== 'false';
         const result = await opts.controller.completeCashSale({
           terminalId,
           cashierId: auth.cashier.id,
           shiftId: activeShiftId,
           pricesIncludeTax,
-          items: body.items as never,
-          receivedMinor: Number(body.receivedMinor ?? 0),
-          buyerName: body.buyerName ? String(body.buyerName) : undefined,
-          buyerTin: body.buyerTin ? String(body.buyerTin) : undefined,
+          items: validatedItems,
+          receivedMinor,
+          buyerName,
+          buyerTin,
         });
         sendJson(res, 201, result);
         return;

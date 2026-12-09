@@ -315,6 +315,14 @@ async function refreshState() {
   const sbName = document.getElementById('sidebar-cashier-name');
   const sbRole = document.getElementById('sidebar-cashier-role');
   const sbAvatar = document.getElementById('sidebar-avatar');
+  const isSupervisor = state.activeCashier?.role === 'supervisor' || state.activeCashier?.role === 'admin';
+  for (const el of document.querySelectorAll('[data-supervisor-only]')) {
+    el.hidden = !isSupervisor;
+  }
+  const activeTabBtn = document.querySelector('.tab-btn.is-active');
+  if (!isSupervisor && activeTabBtn?.hasAttribute('data-supervisor-only')) {
+    document.querySelector('.tab-btn[data-tab="register"]')?.click();
+  }
   if (sbName && sbRole && sbAvatar) {
     if (state.activeCashier) {
       sbName.textContent = state.activeCashier.name;

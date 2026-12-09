@@ -455,4 +455,56 @@ describe('Stage 3 P1 Remediation Tests (P1-02, P1-03)', () => {
       db.close();
     }
   });
+
+  it('Outbox lease: skips locked events until lease expires and clears lock after completion', async () => {
+    const dir = makeTempDir();
+    const db = openPosDatabase(path.join(dir, 'pos.sqlite'));
+    const repo = new SqlitePosRepository(db);
+    const nowMs = 1_700_000_000_000;
+    const nowIso = new Date(nowMs).toISOString();
+    const futureLeaseIso = new Date(nowMs + 30_000).toISOString();
+
+    db.prepare(
+      `INSERT INTO outbox_events (id, event_type, aggregate_id, payload, status, attempts, next_attempt_at, locked_until, created_at)
+       VALUES
+         ('ev-locked', 'SHIFT_SYNC', 'sh-1', '{}', 'PENDING', 0, ?, ?, ?),
+         ('ev-free', 'SHIFT_SYNC', 'sh-2', '{}', 'PENDING', 0, ?, NULL, ?)`,
+    ).run(nowIso, futureLeaseIso, nowIso, nowIso, nowIso);
+
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ refunds: [], nextCursor: nowIso }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+
+    try {
+      const connector = new ConnectorClient({
+        baseUrl: `http://127.0.0.1:${addr.port}`,
+        terminalId: 'till-1',
+        hmacSecret: 'sec',
+      });
+      const worker = new OutboxWorker(db, repo, connector, new StubGraEvatClient(false));
+
+      // First run claims only ev-free (ev-locked is held by another worker's lease)
+      const r1 = await worker.runOnce(nowMs);
+      assert.equal(r1.processed, 1);
+      assert.equal(r1.synced, 1);
+
+      // Once lease expires (nowMs + 60s), worker claims and completes ev-locked
+      const r2 = await worker.runOnce(nowMs + 60_000);
+      assert.equal(r2.processed, 1);
+      assert.equal(r2.synced, 1);
+
+      const lockedRow = db
+        .prepare("SELECT status, locked_until FROM outbox_events WHERE id = 'ev-locked'")
+        .get() as { status: string; locked_until: string | null };
+      assert.equal(lockedRow.status, 'SYNCED');
+      assert.equal(lockedRow.locked_until, null);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      db.close();
+    }
+  });
 });

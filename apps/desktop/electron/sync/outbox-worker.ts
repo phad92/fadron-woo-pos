@@ -7,6 +7,7 @@ import { GraFiscalService, type GraEvatClient } from './gra-evat.js';
 
 const REFUNDS_CURSOR_STREAM = 'refunds';
 const MAX_OUTBOX_ATTEMPTS = 10;
+const OUTBOX_LEASE_MS = 60_000;
 
 export interface OutboxRunResult {
   processed: number;
@@ -34,14 +35,33 @@ export class OutboxWorker {
 
   async runOnce(nowMs: number = Date.now()): Promise<OutboxRunResult> {
     const nowIso = new Date(nowMs).toISOString();
-    const events = this.db
-      .prepare(
-        `SELECT * FROM outbox_events
-         WHERE status = 'PENDING' AND next_attempt_at <= ?
-         ORDER BY created_at ASC
-         LIMIT 25`,
-      )
-      .all(nowIso) as Array<Record<string, unknown>>;
+    const leaseUntilIso = new Date(nowMs + OUTBOX_LEASE_MS).toISOString();
+
+    let events: Array<Record<string, unknown>> = [];
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      events = this.db
+        .prepare(
+          `SELECT * FROM outbox_events
+           WHERE status = 'PENDING'
+             AND next_attempt_at <= ?
+             AND (locked_until IS NULL OR locked_until <= ?)
+           ORDER BY created_at ASC
+           LIMIT 25`,
+        )
+        .all(nowIso, nowIso) as Array<Record<string, unknown>>;
+
+      if (events.length > 0) {
+        const lockStmt = this.db.prepare('UPDATE outbox_events SET locked_until = ? WHERE id = ?');
+        for (const ev of events) {
+          lockStmt.run(leaseUntilIso, String(ev.id));
+        }
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
 
     let processed = 0;
     let synced = 0;
@@ -70,7 +90,7 @@ export class OutboxWorker {
           };
           const sale = this.repo.listSales().find((s) => s.id === payload.saleId);
           if (!sale) {
-            this.db.prepare("UPDATE outbox_events SET status = 'QUARANTINED' WHERE id = ?").run(id);
+            this.db.prepare("UPDATE outbox_events SET status = 'QUARANTINED', locked_until = NULL WHERE id = ?").run(id);
             this.db
               .prepare(
                 `INSERT INTO fiscal_audit_logs (id, sale_id, event_type, error_message, created_at)
@@ -91,14 +111,14 @@ export class OutboxWorker {
             payload.buyerName,
             payload.buyerTin,
           );
-          this.db.prepare("UPDATE outbox_events SET status = 'SYNCED' WHERE id = ?").run(id);
+          this.db.prepare("UPDATE outbox_events SET status = 'SYNCED', locked_until = NULL WHERE id = ?").run(id);
           synced++;
         } else if (eventType === 'SHIFT_SYNC' || eventType === 'AUDIT_SYNC') {
-          this.db.prepare("UPDATE outbox_events SET status = 'SYNCED' WHERE id = ?").run(id);
+          this.db.prepare("UPDATE outbox_events SET status = 'SYNCED', locked_until = NULL WHERE id = ?").run(id);
           synced++;
         } else {
           // Unknown event type: quarantine and surface to operator instead of marking SYNCED.
-          this.db.prepare("UPDATE outbox_events SET status = 'QUARANTINED' WHERE id = ?").run(id);
+          this.db.prepare("UPDATE outbox_events SET status = 'QUARANTINED', locked_until = NULL WHERE id = ?").run(id);
           this.repo.appendAuditLog('system', 'OUTBOX_UNKNOWN_EVENT_QUARANTINED', {
             outboxId: id,
             eventType,
@@ -111,7 +131,7 @@ export class OutboxWorker {
         const nextAttempts = attempts + 1;
         if (nextAttempts >= MAX_OUTBOX_ATTEMPTS) {
           this.db
-            .prepare("UPDATE outbox_events SET status = 'QUARANTINED', attempts = ? WHERE id = ?")
+            .prepare("UPDATE outbox_events SET status = 'QUARANTINED', attempts = ?, locked_until = NULL WHERE id = ?")
             .run(nextAttempts, id);
           this.repo.appendAuditLog('system', 'OUTBOX_MAX_RETRIES_QUARANTINED', {
             outboxId: id,
@@ -123,7 +143,7 @@ export class OutboxWorker {
           const backoffMs = Math.min(5 * 60_000, 1000 * 2 ** Math.min(nextAttempts, 8));
           const nextAttemptAt = new Date(nowMs + backoffMs).toISOString();
           this.db
-            .prepare('UPDATE outbox_events SET attempts = ?, next_attempt_at = ? WHERE id = ?')
+            .prepare('UPDATE outbox_events SET attempts = ?, next_attempt_at = ?, locked_until = NULL WHERE id = ?')
             .run(nextAttempts, nextAttemptAt, id);
         }
       }
