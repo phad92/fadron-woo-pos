@@ -80,7 +80,14 @@ describe('Stage 1 P0 Remediation Tests (T01-T04, T11)', () => {
     const base = `http://127.0.0.1:${addr.port}`;
 
     try {
-      // T01: Unauthenticated requests must be rejected with 401
+      // Obtain pre-auth session + CSRF token
+      const stateRes = await fetch(`${base}/api/state`);
+      assert.equal(stateRes.status, 200);
+      const stateCookie = stateRes.headers.get('set-cookie')?.split(';')[0] ?? '';
+      const stateJson = (await stateRes.json()) as { csrfToken: string };
+      assert.ok(stateCookie && stateJson.csrfToken);
+
+      // T01: Unauthenticated requests (with valid Origin + CSRF) must be rejected with 401
       const protectedRoutes: Array<[string, string]> = [
         ['GET', '/api/users'],
         ['GET', '/api/sales'],
@@ -94,17 +101,31 @@ describe('Stage 1 P0 Remediation Tests (T01-T04, T11)', () => {
         ['POST', '/api/sync'],
       ];
       for (const [method, route] of protectedRoutes) {
-        const res = await fetch(`${base}${route}`, { method });
+        const res = await fetch(`${base}${route}`, {
+          method,
+          headers:
+            method === 'GET'
+              ? { Cookie: stateCookie }
+              : { Origin: base, Cookie: stateCookie, 'X-CSRF-Token': stateJson.csrfToken },
+        });
         assert.equal(res.status, 401, `Expected 401 on unauthenticated ${method} ${route}`);
       }
 
-      // Sign in as regular cashier
+      // Sign in as regular cashier (rotates session + CSRF token)
       const loginRes = await fetch(`${base}/api/auth/login`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: base,
+          Cookie: stateCookie,
+          'X-CSRF-Token': stateJson.csrfToken,
+        },
         body: JSON.stringify({ cashierId: 'c-1', pin: '1234' }),
       });
       assert.equal(loginRes.status, 200);
+      const authCookie = loginRes.headers.get('set-cookie')?.split(';')[0] ?? '';
+      const loginJson = (await loginRes.json()) as { csrfToken: string };
+      assert.ok(authCookie && loginJson.csrfToken);
 
       // T02: Cashier attempting supervisor-only endpoints must receive 403 and log audit denial
       const supervisorRoutes: Array<[string, string]> = [
@@ -115,7 +136,13 @@ describe('Stage 1 P0 Remediation Tests (T01-T04, T11)', () => {
         ['POST', '/api/hardware/test'],
       ];
       for (const [method, route] of supervisorRoutes) {
-        const res = await fetch(`${base}${route}`, { method });
+        const res = await fetch(`${base}${route}`, {
+          method,
+          headers:
+            method === 'GET'
+              ? { Cookie: authCookie }
+              : { Origin: base, Cookie: authCookie, 'X-CSRF-Token': loginJson.csrfToken },
+        });
         assert.equal(res.status, 403, `Expected 403 on cashier ${method} ${route}`);
       }
 

@@ -8,6 +8,7 @@ const state = {
   isIdleLocked: false,
   cashiers: [],
   openingFloatMinor: 0,
+  csrfToken: '',
 };
 
 const IDLE_LOCK_MS = 5 * 60 * 1000;
@@ -57,11 +58,20 @@ function showToast(msg) {
 }
 
 async function api(path, options = {}) {
+  const headers = {
+    'Content-Type': 'application/json',
+    ...(state.csrfToken ? { 'X-CSRF-Token': state.csrfToken } : {}),
+    ...(options.headers || {}),
+  };
   const res = await fetch(path, {
-    headers: { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
     ...options,
+    headers,
   });
   const data = await res.json();
+  if (data && typeof data.csrfToken === 'string') {
+    state.csrfToken = data.csrfToken;
+  }
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
 }
@@ -223,6 +233,7 @@ function renderCart() {
 
 async function refreshState() {
   const data = await api('/api/state');
+  if (data.csrfToken) state.csrfToken = data.csrfToken;
   state.products = data.products;
   state.pricesIncludeTax = data.pricesIncludeTax;
   state.activeShiftId = data.activeShiftId;

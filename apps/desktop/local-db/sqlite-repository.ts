@@ -41,11 +41,131 @@ export interface OutboxEventRecord {
   createdAt: string;
 }
 
+export interface SaleDraftInput {
+  id: string;
+  shiftId: string;
+  cashierId: string;
+  currency: string;
+  netMinor: number;
+  nhilMinor: number;
+  getfundMinor: number;
+  vatMinor: number;
+  discountMinor: number;
+  totalMinor: number;
+  buyerName?: string;
+  buyerTin?: string;
+  fiscalStatus: LocalSaleRecord['fiscalStatus'];
+  fiscalSdcId: string | null;
+  fiscalQr: string | null;
+  syncStatus: LocalSaleRecord['syncStatus'];
+  wcOrderId: number | null;
+  createdAt: string;
+}
+
+export interface OutboxOrderDraft {
+  saleId: string;
+  terminalId: string;
+  buyerName?: string;
+  buyerTin?: string;
+  fiscalStatus: LocalSaleRecord['fiscalStatus'];
+  completedAt: string;
+  items: OrderLineItemPayload[];
+}
+
 /**
  * SQLite-backed implementation of PosRepository and local POS store operations.
  */
 export class SqlitePosRepository implements PosRepository {
   constructor(private readonly db: DatabaseSync) {}
+
+  private insertSaleWithinTransaction(
+    sale: LocalSaleRecord,
+    items: OrderLineItemPayload[],
+    outboxPayload: CreatePosOrderRequest,
+    payment?: LocalPaymentInput,
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO local_sales (
+          id, shift_id, cashier_id, receipt_seq, receipt_number, prev_hash, row_hash,
+          status, currency, net_minor, nhil_minor, getfund_minor, vat_minor, discount_minor,
+          total_minor, buyer_name, buyer_tin, fiscal_status, fiscal_sdc_id, fiscal_qr,
+          sync_status, wc_order_id, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'COMPLETED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        sale.id,
+        sale.shiftId,
+        sale.cashierId,
+        sale.receiptSeq,
+        sale.receiptNumber,
+        sale.prevHash,
+        sale.rowHash,
+        sale.currency,
+        sale.netMinor,
+        sale.nhilMinor,
+        sale.getfundMinor,
+        sale.vatMinor,
+        sale.discountMinor,
+        sale.totalMinor,
+        outboxPayload.buyerName ?? null,
+        outboxPayload.buyerTin ?? null,
+        sale.fiscalStatus,
+        sale.fiscalSdcId,
+        sale.fiscalQr,
+        sale.syncStatus,
+        sale.wcOrderId,
+        sale.createdAt,
+      );
+
+    const insertItem = this.db.prepare(
+      `INSERT INTO local_sale_items (
+        id, sale_id, wc_product_id, variation_id, sku_snapshot, name_snapshot,
+        quantity, unit_price_minor, net_minor, nhil_minor, getfund_minor, vat_minor, line_total_minor
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    for (const item of items) {
+      insertItem.run(
+        crypto.randomUUID(),
+        sale.id,
+        item.wcProductId,
+        item.variationId,
+        item.sku,
+        item.name,
+        item.quantity,
+        item.unitPriceMinor,
+        item.netMinor,
+        item.nhilMinor,
+        item.getfundMinor,
+        item.vatMinor,
+        item.lineTotalMinor,
+      );
+    }
+
+    if (payment) {
+      this.db
+        .prepare(
+          `INSERT INTO local_payments (id, sale_id, method, amount_minor, received_minor, change_minor)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          payment.id,
+          sale.id,
+          payment.method ?? 'CASH',
+          payment.amountMinor,
+          payment.receivedMinor,
+          payment.changeMinor,
+        );
+    }
+
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO outbox_events (id, event_type, aggregate_id, payload, status, attempts, next_attempt_at, created_at)
+         VALUES (?, 'ORDER_CREATE', ?, ?, 'PENDING', 0, ?, ?)`,
+      )
+      .run(crypto.randomUUID(), sale.id, JSON.stringify(outboxPayload), now, now);
+  }
 
   async getLastSaleHash(): Promise<{ receiptSeq: number; rowHash: string } | null> {
     const row = this.db
@@ -66,6 +186,65 @@ export class SqlitePosRepository implements PosRepository {
     return { receiptSeq: last.receiptSeq + 1, prevHash: last.rowHash };
   }
 
+  async allocateAndSaveSaleAtomically(
+    draft: SaleDraftInput,
+    items: OrderLineItemPayload[],
+    outboxDraft: OutboxOrderDraft,
+    payment?: LocalPaymentInput,
+  ): Promise<LocalSaleRecord> {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const last = this.db
+        .prepare('SELECT receipt_seq, row_hash FROM local_sales ORDER BY receipt_seq DESC LIMIT 1')
+        .get() as { receipt_seq: number; row_hash: string } | undefined;
+
+      const receiptSeq = last ? last.receipt_seq + 1 : 1;
+      const prevHash = last ? last.row_hash : GENESIS_HASH;
+      const receiptNumber = `POS-${String(receiptSeq).padStart(6, '0')}`;
+
+      const hashBase = {
+        id: draft.id,
+        shiftId: draft.shiftId,
+        cashierId: draft.cashierId,
+        receiptSeq,
+        receiptNumber,
+        prevHash,
+        currency: draft.currency,
+        netMinor: draft.netMinor,
+        nhilMinor: draft.nhilMinor,
+        getfundMinor: draft.getfundMinor,
+        vatMinor: draft.vatMinor,
+        discountMinor: draft.discountMinor,
+        totalMinor: draft.totalMinor,
+        createdAt: draft.createdAt,
+      };
+      const rowHash = computeSaleRowHash(hashBase);
+
+      const sale: LocalSaleRecord = {
+        ...hashBase,
+        rowHash,
+        fiscalStatus: draft.fiscalStatus,
+        fiscalSdcId: draft.fiscalSdcId,
+        fiscalQr: draft.fiscalQr,
+        syncStatus: draft.syncStatus,
+        wcOrderId: draft.wcOrderId,
+      };
+
+      const outboxPayload: CreatePosOrderRequest = {
+        ...hashBase,
+        ...outboxDraft,
+        rowHash,
+      };
+
+      this.insertSaleWithinTransaction(sale, items, outboxPayload, payment);
+      this.db.exec('COMMIT');
+      return sale;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
   async saveSaleAtomically(
     sale: LocalSaleRecord,
     items: OrderLineItemPayload[],
@@ -79,88 +258,7 @@ export class SqlitePosRepository implements PosRepository {
 
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      this.db
-        .prepare(
-          `INSERT INTO local_sales (
-            id, shift_id, cashier_id, receipt_seq, receipt_number, prev_hash, row_hash,
-            status, currency, net_minor, nhil_minor, getfund_minor, vat_minor, discount_minor,
-            total_minor, buyer_name, buyer_tin, fiscal_status, fiscal_sdc_id, fiscal_qr,
-            sync_status, wc_order_id, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'COMPLETED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          sale.id,
-          sale.shiftId,
-          sale.cashierId,
-          sale.receiptSeq,
-          sale.receiptNumber,
-          sale.prevHash,
-          sale.rowHash,
-          sale.currency,
-          sale.netMinor,
-          sale.nhilMinor,
-          sale.getfundMinor,
-          sale.vatMinor,
-          sale.discountMinor,
-          sale.totalMinor,
-          outboxPayload.buyerName ?? null,
-          outboxPayload.buyerTin ?? null,
-          sale.fiscalStatus,
-          sale.fiscalSdcId,
-          sale.fiscalQr,
-          sale.syncStatus,
-          sale.wcOrderId,
-          sale.createdAt,
-        );
-
-      const insertItem = this.db.prepare(
-        `INSERT INTO local_sale_items (
-          id, sale_id, wc_product_id, variation_id, sku_snapshot, name_snapshot,
-          quantity, unit_price_minor, net_minor, nhil_minor, getfund_minor, vat_minor, line_total_minor
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      );
-      for (const item of items) {
-        insertItem.run(
-          crypto.randomUUID(),
-          sale.id,
-          item.wcProductId,
-          item.variationId,
-          item.sku,
-          item.name,
-          item.quantity,
-          item.unitPriceMinor,
-          item.netMinor,
-          item.nhilMinor,
-          item.getfundMinor,
-          item.vatMinor,
-          item.lineTotalMinor,
-        );
-      }
-
-      if (payment) {
-        this.db
-          .prepare(
-            `INSERT INTO local_payments (id, sale_id, method, amount_minor, received_minor, change_minor)
-             VALUES (?, ?, ?, ?, ?, ?)`,
-          )
-          .run(
-            payment.id,
-            sale.id,
-            payment.method ?? 'CASH',
-            payment.amountMinor,
-            payment.receivedMinor,
-            payment.changeMinor,
-          );
-      }
-
-      const now = new Date().toISOString();
-      this.db
-        .prepare(
-          `INSERT INTO outbox_events (id, event_type, aggregate_id, payload, status, attempts, next_attempt_at, created_at)
-           VALUES (?, 'ORDER_CREATE', ?, ?, 'PENDING', 0, ?, ?)`,
-        )
-        .run(crypto.randomUUID(), sale.id, JSON.stringify(outboxPayload), now, now);
-
+      this.insertSaleWithinTransaction(sale, items, outboxPayload, payment);
       this.db.exec('COMMIT');
     } catch (err) {
       this.db.exec('ROLLBACK');

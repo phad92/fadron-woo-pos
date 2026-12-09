@@ -12,7 +12,6 @@ import type {
   ProductChangeDto,
 } from '@woopos/contracts';
 import { calculateBasketTax, type TaxClass } from '@woopos/tax-engine';
-import { computeSaleRowHash } from '../../local-db/hash-chain.js';
 import type { SqlitePosRepository } from '../../local-db/sqlite-repository.js';
 import {
   buildDrawerKickBuffer,
@@ -269,9 +268,7 @@ export class PosController {
     }
 
     const changeMinor = input.receivedMinor - basket.totalMinor;
-    const coords = await this.repo.nextReceiptCoordinates();
     const saleId = crypto.randomUUID();
-    const receiptNumber = `POS-${String(coords.receiptSeq).padStart(6, '0')}`;
     const createdAt = new Date().toISOString();
 
     const linePayloads: OrderLineItemPayload[] = resolvedItems.map((item, idx) => {
@@ -293,54 +290,46 @@ export class PosController {
       };
     });
 
-    const hashBase = {
-      id: saleId,
-      shiftId: input.shiftId,
-      cashierId: input.cashierId,
-      receiptSeq: coords.receiptSeq,
-      receiptNumber,
-      prevHash: coords.prevHash,
-      currency: RECEIPT_CURRENCY_LABEL,
-      netMinor: basket.netMinor,
-      nhilMinor: basket.nhilMinor,
-      getfundMinor: basket.getfundMinor,
-      vatMinor: basket.vatMinor,
-      discountMinor: basket.discountMinor,
-      totalMinor: basket.totalMinor,
-      createdAt,
-    };
-    const rowHash = computeSaleRowHash(hashBase);
-
-    const saleRecord: LocalSaleRecord = {
-      ...hashBase,
-      rowHash,
-      fiscalStatus: 'PENDING',
-      fiscalSdcId: null,
-      fiscalQr: null,
-      syncStatus: 'PENDING',
-      wcOrderId: null,
-    };
-
-    const outboxOrder: CreatePosOrderRequest = {
-      ...hashBase,
-      saleId,
-      terminalId: input.terminalId,
-      rowHash,
-      buyerName: input.buyerName,
-      buyerTin: input.buyerTin,
-      fiscalStatus: 'PENDING',
-      completedAt: createdAt,
-      items: linePayloads,
-    };
-
-    // 1. Local durability first: commit to SQLite WAL before printing or kicking drawer.
-    await this.repo.saveSaleAtomically(saleRecord, linePayloads, outboxOrder, {
-      id: crypto.randomUUID(),
-      method: 'CASH',
-      amountMinor: basket.totalMinor,
-      receivedMinor: input.receivedMinor,
-      changeMinor,
-    });
+    // 1. Local durability first: allocate receiptSeq/prevHash and commit inside one BEGIN IMMEDIATE transaction.
+    const saleRecord = await this.repo.allocateAndSaveSaleAtomically(
+      {
+        id: saleId,
+        shiftId: input.shiftId,
+        cashierId: input.cashierId,
+        currency: RECEIPT_CURRENCY_LABEL,
+        netMinor: basket.netMinor,
+        nhilMinor: basket.nhilMinor,
+        getfundMinor: basket.getfundMinor,
+        vatMinor: basket.vatMinor,
+        discountMinor: basket.discountMinor,
+        totalMinor: basket.totalMinor,
+        buyerName: input.buyerName,
+        buyerTin: input.buyerTin,
+        fiscalStatus: 'PENDING',
+        fiscalSdcId: null,
+        fiscalQr: null,
+        syncStatus: 'PENDING',
+        wcOrderId: null,
+        createdAt,
+      },
+      linePayloads,
+      {
+        saleId,
+        terminalId: input.terminalId,
+        buyerName: input.buyerName,
+        buyerTin: input.buyerTin,
+        fiscalStatus: 'PENDING',
+        completedAt: createdAt,
+        items: linePayloads,
+      },
+      {
+        id: crypto.randomUUID(),
+        method: 'CASH',
+        amountMinor: basket.totalMinor,
+        receivedMinor: input.receivedMinor,
+        changeMinor,
+      },
+    );
 
     // 2. Attempt online GRA E-VAT fiscalization (falls back to offline queue on error).
     const fiscalizedSale = await this.graFiscal.fiscalizeSale(

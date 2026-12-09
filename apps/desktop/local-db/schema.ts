@@ -142,6 +142,19 @@ CREATE TABLE IF NOT EXISTS fiscal_audit_logs (
   created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS fiscal_submissions (
+  id TEXT PRIMARY KEY,
+  submission_ref TEXT NOT NULL UNIQUE,
+  document_type TEXT NOT NULL CHECK (document_type IN ('INVOICE', 'CREDIT_NOTE')),
+  aggregate_id TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('PENDING', 'SUBMITTING', 'UNKNOWN', 'SIGNED', 'FAILED', 'REQUIRES_RECONCILIATION')),
+  sdc_id TEXT DEFAULT NULL,
+  qr_payload TEXT DEFAULT NULL,
+  error_message TEXT DEFAULT NULL,
+  updated_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_fiscal_audit_sale ON fiscal_audit_logs (sale_id);
 
 CREATE TABLE IF NOT EXISTS processed_refunds (

@@ -134,10 +134,13 @@ export function buildEscPosReceipt(settings: PrinterSettings, opts: ReceiptPrint
   lines.push(padLine('Change', formatMinor(opts.changeMinor), width));
   lines.push(divider);
 
-  if (opts.sale.fiscalSdcId) {
+  if (opts.sale.fiscalStatus === 'SIGNED' && opts.sale.fiscalSdcId) {
     lines.push(`GRA SDC ID: ${opts.sale.fiscalSdcId}`);
+    if (opts.sale.fiscalQr?.includes('mode=SIMULATION')) {
+      lines.push('*** SIMULATION / TEST RECEIPT ***');
+    }
   } else {
-    lines.push('GRA E-VAT: PENDING OFFLINE QUEUE');
+    lines.push('NON-FISCAL RECEIPT (GRA E-VAT PENDING)');
   }
 
   const chunks: Buffer[] = [
@@ -145,7 +148,7 @@ export function buildEscPosReceipt(settings: PrinterSettings, opts: ReceiptPrint
     Buffer.from(`${lines.join('\n')}\n`, 'ascii'),
   ];
 
-  if (opts.sale.fiscalQr) {
+  if (opts.sale.fiscalStatus === 'SIGNED' && opts.sale.fiscalQr) {
     chunks.push(
       settings.qrMode === 'native'
         ? buildNativeQrEscPos(opts.sale.fiscalQr)

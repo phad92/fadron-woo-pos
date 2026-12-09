@@ -218,23 +218,45 @@ describe('Phase 4: Outbox Worker, Backup & POS UI Server', () => {
       const html = await htmlRes.text();
       assert.ok(html.includes('WooPOS'));
 
+      const stateRes = await fetch(`${base}/api/state`);
+      assert.equal(stateRes.status, 200);
+      const preCookie = stateRes.headers.get('set-cookie')?.split(';')[0] ?? '';
+      const preState = (await stateRes.json()) as { csrfToken: string };
+
       const loginRes = await fetch(`${base}/api/auth/login`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: base,
+          Cookie: preCookie,
+          'X-CSRF-Token': preState.csrfToken,
+        },
         body: JSON.stringify({ cashierId: 'cashier-1', pin: '1234' }),
       });
       assert.equal(loginRes.status, 200);
+      const authCookie = loginRes.headers.get('set-cookie')?.split(';')[0] ?? '';
+      const loginJson = (await loginRes.json()) as { csrfToken: string };
 
       const shiftRes = await fetch(`${base}/api/shifts/open`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: base,
+          Cookie: authCookie,
+          'X-CSRF-Token': loginJson.csrfToken,
+        },
         body: JSON.stringify({ openingFloatMinor: 10000 }),
       });
       assert.equal(shiftRes.status, 201);
 
       const saleRes = await fetch(`${base}/api/sales`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: base,
+          Cookie: authCookie,
+          'X-CSRF-Token': loginJson.csrfToken,
+        },
         body: JSON.stringify({
           receivedMinor: 12000,
           items: [{ wcProductId: 97, variationId: 0, quantity: 1 }],

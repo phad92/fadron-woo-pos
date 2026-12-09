@@ -108,6 +108,7 @@ const server = createPosUiServer({
   controller,
   authService,
   terminalSecret: cfg.hmacSecret,
+  terminalId: cfg.terminalId,
   uiDir,
   getPrinterSettings: () => printerSettings,
   updatePrinterSettings: (next) => {

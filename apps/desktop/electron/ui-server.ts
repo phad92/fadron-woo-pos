@@ -14,6 +14,9 @@ export interface UiServerOptions {
   controller: PosController;
   authService?: OfflineAuthService;
   terminalSecret?: string;
+  terminalId?: string;
+  sessionIdleTimeoutMs?: number;
+  now?: () => number;
   uiDir: string;
   getPrinterSettings: () => PrinterSettings;
   updatePrinterSettings: (next: Partial<PrinterSettings>) => void;
@@ -21,6 +24,25 @@ export interface UiServerOptions {
 }
 
 const MAX_BODY_BYTES = 1024 * 1024; // 1 MB
+const DEFAULT_SESSION_IDLE_MS = 15 * 60 * 1000;
+const SESSION_COOKIE_NAME = 'woopos_session';
+
+class HttpClientError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+interface PosSession {
+  id: string;
+  csrfToken: string;
+  cashier: { id: string; name: string; role: string } | null;
+  createdAt: number;
+  lastActivityAt: number;
+}
 
 function readJson(req: http.IncomingMessage): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
@@ -46,36 +68,189 @@ function readJson(req: http.IncomingMessage): Promise<Record<string, unknown>> {
   });
 }
 
-function isAllowedHost(req: http.IncomingMessage): boolean {
-  const host = (req.headers.host ?? '').toLowerCase();
-  if (!host) return true;
-  return host.startsWith('127.0.0.1:') || host.startsWith('localhost:') || host === '127.0.0.1' || host === 'localhost';
+function isAllowedLoopbackRemote(req: http.IncomingMessage): boolean {
+  const remoteAddr = req.socket?.remoteAddress;
+  if (!remoteAddr) return true;
+  return remoteAddr === '127.0.0.1' || remoteAddr === '::1' || remoteAddr === '::ffff:127.0.0.1';
 }
 
-function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
-  res.writeHead(status, { 'Content-Type': 'application/json' });
+function isAllowedHost(req: http.IncomingMessage): boolean {
+  const host = (req.headers.host ?? '').toLowerCase();
+  if (!host) return false;
+  return /^(127\.0\.0\.1|localhost)(:\d{1,5})?$/.test(host);
+}
+
+function isAllowedOrigin(req: http.IncomingMessage): boolean {
+  const host = (req.headers.host ?? '').toLowerCase();
+  const origin = req.headers.origin;
+  if (!host || !origin) return false;
+  if (origin.toLowerCase() !== `http://${host}`) return false;
+  const fetchSite = req.headers['sec-fetch-site'];
+  if (typeof fetchSite === 'string' && fetchSite !== 'same-origin' && fetchSite !== 'none') {
+    return false;
+  }
+  return true;
+}
+
+function parseCookies(req: http.IncomingMessage): Record<string, string> {
+  const raw = req.headers.cookie;
+  if (!raw) return {};
+  const out: Record<string, string> = {};
+  for (const part of raw.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const key = part.slice(0, eq).trim();
+    const val = part.slice(eq + 1).trim();
+    if (key) out[key] = val;
+  }
+  return out;
+}
+
+function timingSafeStringEqual(a: string, b: string): boolean {
+  if (!a || a.length !== b.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
+}
+
+const SECURITY_HEADERS: Record<string, string> = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+};
+
+const UI_CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+
+function sendJson(
+  res: http.ServerResponse,
+  status: number,
+  body: unknown,
+  extraHeaders: Record<string, string | string[]> = {},
+): void {
+  res.writeHead(status, {
+    'Content-Type': 'application/json',
+    'Cache-Control': 'no-store',
+    ...SECURITY_HEADERS,
+    ...extraHeaders,
+  });
   res.end(JSON.stringify(body));
 }
 
 export function createPosUiServer(opts: UiServerOptions): http.Server {
   let activeShiftId: string | null = null;
-  const terminalId = 'till-1';
-  let activeCashier: { id: string; name: string; role: string } | null = null;
+  let integrityIncidentLogged = false;
+  const terminalId = opts.terminalId || 'till-1';
+  const sessionIdleTimeoutMs = opts.sessionIdleTimeoutMs ?? DEFAULT_SESSION_IDLE_MS;
+  const now = opts.now ?? Date.now;
+  const sessions = new Map<string, PosSession>();
 
-  const requireCashier = (res: http.ServerResponse): { id: string; name: string; role: string } | null => {
-    if (!activeCashier) {
+  const getPersistedOpenShifts = (): Array<{
+    id: string;
+    terminal_id: string;
+    cashier_id: string;
+    opening_float_minor: number;
+    opened_at: string;
+  }> => {
+    return opts.db
+      .prepare(
+        `SELECT id, terminal_id, cashier_id, opening_float_minor, opened_at
+         FROM local_shifts
+         WHERE terminal_id = ? AND closed_at IS NULL
+         ORDER BY opened_at DESC`,
+      )
+      .all(terminalId) as Array<{
+      id: string;
+      terminal_id: string;
+      cashier_id: string;
+      opening_float_minor: number;
+      opened_at: string;
+    }>;
+  };
+
+  const inspectTerminalShiftState = (): {
+    integrityError: boolean;
+    openShift: {
+      id: string;
+      terminal_id: string;
+      cashier_id: string;
+      opening_float_minor: number;
+      opened_at: string;
+    } | null;
+  } => {
+    const openShifts = getPersistedOpenShifts();
+    if (openShifts.length > 1) {
+      if (!integrityIncidentLogged) {
+        integrityIncidentLogged = true;
+        opts.repo.appendAuditLog('system', 'SHIFT_INTEGRITY_INCIDENT', {
+          terminalId,
+          shiftIds: openShifts.map((s) => s.id),
+        });
+      }
+      return { integrityError: true, openShift: null };
+    }
+    integrityIncidentLogged = false;
+    return { integrityError: false, openShift: openShifts[0] ?? null };
+  };
+
+  // Inspect persisted shift state on startup without auto-authenticating any cashier.
+  inspectTerminalShiftState();
+
+  const createSession = (cashier: { id: string; name: string; role: string } | null): PosSession => {
+    const ts = now();
+    const session: PosSession = {
+      id: crypto.randomBytes(32).toString('hex'),
+      csrfToken: crypto.randomBytes(32).toString('hex'),
+      cashier,
+      createdAt: ts,
+      lastActivityAt: ts,
+    };
+    sessions.set(session.id, session);
+    return session;
+  };
+
+  const sessionCookieHeader = (sessionId: string): string =>
+    `${SESSION_COOKIE_NAME}=${sessionId}; HttpOnly; SameSite=Strict; Path=/`;
+
+  const clearSessionCookieHeader = (): string =>
+    `${SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`;
+
+  const getValidSession = (req: http.IncomingMessage): PosSession | null => {
+    const cookies = parseCookies(req);
+    const sid = cookies[SESSION_COOKIE_NAME];
+    if (!sid) return null;
+    const session = sessions.get(sid);
+    if (!session) return null;
+    const ts = now();
+    if (ts - session.lastActivityAt > sessionIdleTimeoutMs) {
+      sessions.delete(sid);
+      if (session.cashier) {
+        opts.repo.appendAuditLog(session.cashier.id, 'SESSION_EXPIRED', { terminalId });
+      }
+      return null;
+    }
+    session.lastActivityAt = ts;
+    return session;
+  };
+
+  const requireCashier = (
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+  ): { session: PosSession; cashier: { id: string; name: string; role: string } } | null => {
+    const session = getValidSession(req);
+    if (!session || !session.cashier) {
       sendJson(res, 401, { error: 'Cashier authentication required.' });
       return null;
     }
-    return activeCashier;
+    return { session, cashier: session.cashier };
   };
 
   const requireSupervisor = (
+    req: http.IncomingMessage,
     res: http.ServerResponse,
     action: string,
   ): { id: string; name: string; role: string } | null => {
-    const actor = requireCashier(res);
-    if (!actor) return null;
+    const auth = requireCashier(req, res);
+    if (!auth) return null;
+    const actor = auth.cashier;
     if (actor.role !== 'supervisor' && actor.role !== 'admin') {
       opts.repo.appendAuditLog(actor.id, 'AUTHORIZATION_DENIED', { action, role: actor.role });
       sendJson(res, 403, { error: 'Supervisor or Admin role required.' });
@@ -85,32 +260,61 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
   };
 
   return http.createServer(async (req, res) => {
-    if (!isAllowedHost(req)) {
+    if (!isAllowedLoopbackRemote(req) || !isAllowedHost(req)) {
       sendJson(res, 403, { error: 'Forbidden host' });
       return;
     }
 
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     const pathname = url.pathname;
+    const isStateChanging = req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS';
 
     try {
       if (req.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Security-Policy': UI_CSP,
+          ...SECURITY_HEADERS,
+        });
         res.end(fs.readFileSync(path.join(opts.uiDir, 'index.html')));
         return;
       }
       if (req.method === 'GET' && pathname === '/styles.css') {
-        res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8' });
+        res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8', ...SECURITY_HEADERS });
         res.end(fs.readFileSync(path.join(opts.uiDir, 'styles.css')));
         return;
       }
       if (req.method === 'GET' && pathname === '/app.js') {
-        res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+        res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', ...SECURITY_HEADERS });
         res.end(fs.readFileSync(path.join(opts.uiDir, 'app.js')));
         return;
       }
 
+      if (isStateChanging) {
+        if (!isAllowedOrigin(req)) {
+          sendJson(res, 403, { error: 'Forbidden or missing origin' });
+          return;
+        }
+        const csrfSession = getValidSession(req);
+        const csrfHeader = req.headers['x-csrf-token'];
+        if (
+          !csrfSession ||
+          typeof csrfHeader !== 'string' ||
+          !timingSafeStringEqual(csrfHeader, csrfSession.csrfToken)
+        ) {
+          sendJson(res, 403, { error: 'Invalid or missing CSRF token' });
+          return;
+        }
+      }
+
       if (req.method === 'GET' && pathname === '/api/state') {
+        let session = getValidSession(req);
+        const extraHeaders: Record<string, string> = {};
+        if (!session) {
+          session = createSession(null);
+          extraHeaders['Set-Cookie'] = sessionCookieHeader(session.id);
+        }
+
         const cashiers = opts.db
           .prepare('SELECT id, name, role, status, locked_until FROM cached_cashiers ORDER BY name ASC')
           .all() as Array<Record<string, unknown>>;
@@ -122,37 +326,70 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
           lockedUntil: c.locked_until ? String(c.locked_until) : null,
         }));
 
-        if (!activeCashier) {
-          sendJson(res, 200, {
-            products: [],
-            pendingOutbox: 0,
-            pricesIncludeTax: true,
-            activeShiftId: null,
-            activeCashier: null,
-            authRequired: true,
-            cashiers: sanitizedCashiers,
-          });
+        if (!session.cashier) {
+          sendJson(
+            res,
+            200,
+            {
+              products: [],
+              pendingOutbox: 0,
+              pricesIncludeTax: true,
+              activeShiftId: null,
+              activeCashier: null,
+              authRequired: true,
+              cashiers: sanitizedCashiers,
+              csrfToken: session.csrfToken,
+            },
+            extraHeaders,
+          );
           return;
         }
 
         const products = opts.repo.searchProducts('', 200);
         const pendingOutbox = await opts.repo.getPendingOutboxCount();
         const pricesIncludeTax = opts.repo.getSetting('prices_include_tax') !== 'false';
-        sendJson(res, 200, {
-          products,
-          pendingOutbox,
-          pricesIncludeTax,
-          activeShiftId,
-          activeCashier,
-          authRequired: true,
-          cashiers: sanitizedCashiers,
-        });
+        const shiftState = inspectTerminalShiftState();
+        const effectiveActiveShiftId =
+          !shiftState.integrityError &&
+          activeShiftId &&
+          shiftState.openShift?.id === activeShiftId &&
+          shiftState.openShift.cashier_id === session.cashier.id
+            ? activeShiftId
+            : null;
+        const recoverableShift =
+          !shiftState.integrityError && shiftState.openShift && !effectiveActiveShiftId
+            ? {
+                id: shiftState.openShift.id,
+                cashierId: shiftState.openShift.cashier_id,
+                openedAt: shiftState.openShift.opened_at,
+                openingFloatMinor: Number(shiftState.openShift.opening_float_minor),
+                requiresSupervisorOverride: shiftState.openShift.cashier_id !== session.cashier.id,
+              }
+            : null;
+        sendJson(
+          res,
+          200,
+          {
+            products,
+            pendingOutbox,
+            pricesIncludeTax,
+            activeShiftId: effectiveActiveShiftId,
+            recoverableShift,
+            shiftIntegrityError: shiftState.integrityError,
+            activeCashier: session.cashier,
+            authRequired: true,
+            cashiers: sanitizedCashiers,
+            csrfToken: session.csrfToken,
+          },
+          extraHeaders,
+        );
         return;
       }
 
       if (req.method === 'POST' && pathname === '/api/auth/login') {
+        const preSession = getValidSession(req);
         if (!opts.authService) {
-          sendJson(res, 200, { ok: true, cashier: activeCashier });
+          sendJson(res, 503, { error: 'Authentication service unavailable.' });
           return;
         }
         const body = await readJson(req);
@@ -165,18 +402,29 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
           sendJson(res, 401, result);
           return;
         }
-        activeCashier = result.cashier;
-        opts.repo.appendAuditLog(activeCashier.id, 'CASHIER_LOGIN', { terminalId });
-        sendJson(res, 200, result);
+        if (preSession) {
+          sessions.delete(preSession.id);
+        }
+        const rotated = createSession(result.cashier);
+        opts.repo.appendAuditLog(result.cashier.id, 'CASHIER_LOGIN', { terminalId });
+        sendJson(
+          res,
+          200,
+          { ...result, csrfToken: rotated.csrfToken },
+          { 'Set-Cookie': sessionCookieHeader(rotated.id) },
+        );
         return;
       }
 
       if (req.method === 'POST' && pathname === '/api/auth/logout') {
-        if (activeCashier) {
-          opts.repo.appendAuditLog(activeCashier.id, 'CASHIER_LOCK', { terminalId });
+        const session = getValidSession(req);
+        if (session) {
+          if (session.cashier) {
+            opts.repo.appendAuditLog(session.cashier.id, 'CASHIER_LOCK', { terminalId });
+          }
+          sessions.delete(session.id);
         }
-        activeCashier = opts.authService ? null : activeCashier;
-        sendJson(res, 200, { ok: true });
+        sendJson(res, 200, { ok: true }, { 'Set-Cookie': clearSessionCookieHeader() });
         return;
       }
 
@@ -204,7 +452,7 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
       }
 
       if (req.method === 'GET' && pathname === '/api/users') {
-        if (!requireSupervisor(res, 'GET /api/users')) return;
+        if (!requireSupervisor(req, res, 'GET /api/users')) return;
         const rows = opts.db
           .prepare('SELECT id, name, surname, othernames, phone, role, status, failed_attempts, locked_until FROM cached_cashiers ORDER BY surname ASC, othernames ASC')
           .all() as Array<Record<string, unknown>>;
@@ -225,7 +473,7 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
       }
 
       if (req.method === 'POST' && pathname === '/api/users') {
-        const actor = requireSupervisor(res, 'POST /api/users');
+        const actor = requireSupervisor(req, res, 'POST /api/users');
         if (!actor) return;
         const body = await readJson(req);
         const surname = String(body.surname ?? '').trim();
@@ -267,7 +515,7 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
 
       const userStatusMatch = pathname.match(/^\/api\/users\/([^/]+)\/status$/);
       if (req.method === 'POST' && userStatusMatch) {
-        const actor = requireSupervisor(res, 'POST /api/users/:id/status');
+        const actor = requireSupervisor(req, res, 'POST /api/users/:id/status');
         if (!actor) return;
         const targetId = userStatusMatch[1];
         const body = await readJson(req);
@@ -281,14 +529,14 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
       }
 
       if (req.method === 'GET' && pathname === '/api/sales') {
-        if (!requireCashier(res)) return;
+        if (!requireCashier(req, res)) return;
         sendJson(res, 200, { sales: opts.repo.listSales() });
         return;
       }
 
       const saleDetailMatch = pathname.match(/^\/api\/sales\/([^/]+)$/);
       if (req.method === 'GET' && saleDetailMatch) {
-        if (!requireCashier(res)) return;
+        if (!requireCashier(req, res)) return;
         const sale = opts.repo.listSales().find((s) => s.id === saleDetailMatch[1]);
         if (!sale) {
           sendJson(res, 404, { error: 'Sale not found' });
@@ -318,19 +566,27 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
       }
 
       if (req.method === 'POST' && pathname === '/api/sales') {
-        if (!activeCashier) {
-          sendJson(res, 401, { error: 'Cashier login required.' });
+        const auth = requireCashier(req, res);
+        if (!auth) return;
+        const shiftState = inspectTerminalShiftState();
+        if (shiftState.integrityError) {
+          sendJson(res, 409, { error: 'Multiple open shifts detected for terminal. Supervisor reconciliation required.' });
           return;
         }
-        if (!activeShiftId) {
-          sendJson(res, 400, { error: 'Open a shift before completing a sale.' });
+        if (
+          !activeShiftId ||
+          !shiftState.openShift ||
+          shiftState.openShift.id !== activeShiftId ||
+          shiftState.openShift.cashier_id !== auth.cashier.id
+        ) {
+          sendJson(res, 400, { error: 'Open or resume your shift before completing a sale.' });
           return;
         }
         const body = await readJson(req);
         const pricesIncludeTax = opts.repo.getSetting('prices_include_tax') !== 'false';
         const result = await opts.controller.completeCashSale({
           terminalId,
-          cashierId: activeCashier.id,
+          cashierId: auth.cashier.id,
           shiftId: activeShiftId,
           pricesIncludeTax,
           items: body.items as never,
@@ -344,38 +600,132 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
 
       const reprintMatch = pathname.match(/^\/api\/sales\/([^/]+)\/reprint$/);
       if (req.method === 'POST' && reprintMatch) {
-        const actor = requireCashier(res);
-        if (!actor) return;
-        await opts.controller.reprintReceipt(reprintMatch[1], actor.id);
+        const auth = requireCashier(req, res);
+        if (!auth) return;
+        await opts.controller.reprintReceipt(reprintMatch[1], auth.cashier.id);
         sendJson(res, 200, { ok: true });
         return;
       }
 
       if (req.method === 'POST' && pathname === '/api/shifts/open') {
-        const actor = requireCashier(res);
-        if (!actor) return;
+        const auth = requireCashier(req, res);
+        if (!auth) return;
+        const shiftState = inspectTerminalShiftState();
+        if (shiftState.integrityError) {
+          sendJson(res, 409, { error: 'Multiple open shifts detected for terminal. Supervisor reconciliation required.' });
+          return;
+        }
+        if (shiftState.openShift) {
+          sendJson(res, 409, {
+            error: 'An open shift already exists for this terminal. Resume or close it before opening another.',
+            shiftId: shiftState.openShift.id,
+          });
+          return;
+        }
         const body = await readJson(req);
-        activeShiftId = opts.controller.openShift(terminalId, actor.id, Number(body.openingFloatMinor ?? 0));
+        activeShiftId = opts.controller.openShift(terminalId, auth.cashier.id, Number(body.openingFloatMinor ?? 0));
         sendJson(res, 201, { shiftId: activeShiftId });
         return;
       }
 
+      if (req.method === 'POST' && pathname === '/api/shifts/resume') {
+        const auth = requireCashier(req, res);
+        if (!auth) return;
+        const shiftState = inspectTerminalShiftState();
+        if (shiftState.integrityError) {
+          sendJson(res, 409, { error: 'Multiple open shifts detected for terminal. Supervisor reconciliation required.' });
+          return;
+        }
+        if (!shiftState.openShift) {
+          sendJson(res, 404, { error: 'No open shift found to resume on this terminal.' });
+          return;
+        }
+        const shift = shiftState.openShift;
+        if (shift.cashier_id === auth.cashier.id) {
+          activeShiftId = shift.id;
+          opts.repo.appendAuditLog(auth.cashier.id, 'SHIFT_RESUMED', {
+            shiftId: shift.id,
+            terminalId,
+          });
+          sendJson(res, 200, { shiftId: shift.id, cashierId: auth.cashier.id, resumed: true });
+          return;
+        }
+
+        // Shift belongs to a different cashier: require supervisor override.
+        const body = await readJson(req);
+        let supervisorId: string | null = null;
+        if (auth.cashier.role === 'supervisor' || auth.cashier.role === 'admin') {
+          if (body.supervisorOverride === true) {
+            supervisorId = auth.cashier.id;
+          }
+        }
+        if (!supervisorId && opts.authService && body.supervisorId && body.supervisorPin) {
+          const supCheck = opts.authService.authenticateOffline(
+            String(body.supervisorId),
+            String(body.supervisorPin),
+            true,
+          );
+          if (supCheck.ok && supCheck.cashier && (supCheck.cashier.role === 'supervisor' || supCheck.cashier.role === 'admin')) {
+            supervisorId = supCheck.cashier.id;
+          }
+        }
+        if (!supervisorId) {
+          opts.repo.appendAuditLog(auth.cashier.id, 'AUTHORIZATION_DENIED', {
+            action: 'POST /api/shifts/resume',
+            shiftId: shift.id,
+            ownerCashierId: shift.cashier_id,
+          });
+          sendJson(res, 403, { error: 'Shift belongs to another cashier. Supervisor override required.' });
+          return;
+        }
+
+        opts.db
+          .prepare('UPDATE local_shifts SET cashier_id = ? WHERE id = ? AND closed_at IS NULL')
+          .run(auth.cashier.id, shift.id);
+        activeShiftId = shift.id;
+        opts.repo.appendAuditLog(supervisorId, 'SHIFT_RECOVERY_OVERRIDE', {
+          shiftId: shift.id,
+          terminalId,
+          previousCashierId: shift.cashier_id,
+          newCashierId: auth.cashier.id,
+        });
+        sendJson(res, 200, { shiftId: shift.id, cashierId: auth.cashier.id, reassigned: true });
+        return;
+      }
+
       if (req.method === 'POST' && pathname === '/api/shifts/close') {
-        const actor = requireCashier(res);
-        if (!actor) return;
-        if (!activeShiftId) {
+        const auth = requireCashier(req, res);
+        if (!auth) return;
+        const shiftState = inspectTerminalShiftState();
+        if (shiftState.integrityError) {
+          sendJson(res, 409, { error: 'Multiple open shifts detected for terminal. Supervisor reconciliation required.' });
+          return;
+        }
+        if (!activeShiftId || !shiftState.openShift || shiftState.openShift.id !== activeShiftId) {
           sendJson(res, 400, { error: 'No active shift.' });
           return;
         }
+        if (
+          shiftState.openShift.cashier_id !== auth.cashier.id &&
+          auth.cashier.role !== 'supervisor' &&
+          auth.cashier.role !== 'admin'
+        ) {
+          opts.repo.appendAuditLog(auth.cashier.id, 'AUTHORIZATION_DENIED', {
+            action: 'POST /api/shifts/close',
+            shiftId: activeShiftId,
+          });
+          sendJson(res, 403, { error: 'Only the shift owner or a supervisor can close this shift.' });
+          return;
+        }
         const body = await readJson(req);
-        const z = opts.controller.closeShift(activeShiftId, actor.id, Number(body.closingCashMinor ?? 0));
+        const z = opts.controller.closeShift(activeShiftId, auth.cashier.id, Number(body.closingCashMinor ?? 0));
         activeShiftId = null;
         sendJson(res, 200, z);
         return;
       }
 
       if (req.method === 'POST' && pathname === '/api/hardware/settings') {
-        if (!requireSupervisor(res, 'POST /api/hardware/settings')) return;
+        if (!requireSupervisor(req, res, 'POST /api/hardware/settings')) return;
         const body = await readJson(req);
         opts.updatePrinterSettings(body as Partial<PrinterSettings>);
         sendJson(res, 200, opts.getPrinterSettings());
@@ -383,7 +733,7 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
       }
 
       if (req.method === 'POST' && pathname === '/api/hardware/test') {
-        const actor = requireSupervisor(res, 'POST /api/hardware/test');
+        const actor = requireSupervisor(req, res, 'POST /api/hardware/test');
         if (!actor) return;
         const body = await readJson(req);
         await opts.controller.runHardwareTest(body.action as HardwareTestAction, actor.id);
@@ -392,7 +742,7 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
       }
 
       if (req.method === 'POST' && pathname === '/api/sync') {
-        if (!requireCashier(res)) return;
+        if (!requireCashier(req, res)) return;
         const result = opts.onSyncNow ? await opts.onSyncNow() : { synced: 0 };
         sendJson(res, 200, result);
         return;
@@ -400,7 +750,20 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
 
       sendJson(res, 404, { error: 'Not found' });
     } catch (err) {
-      sendJson(res, 500, { error: err instanceof Error ? err.message : 'Internal error' });
+      if (err instanceof HttpClientError) {
+        sendJson(res, err.status, { error: err.message });
+        return;
+      }
+      if (err instanceof SyntaxError) {
+        sendJson(res, 400, { error: 'Invalid JSON request body.' });
+        return;
+      }
+      if (err instanceof RangeError) {
+        sendJson(res, 400, { error: err.message });
+        return;
+      }
+      console.error('POS UI server error:', err);
+      sendJson(res, 500, { error: 'Internal server error' });
     }
   });
 }

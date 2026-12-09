@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { CreatePosOrderRequest, OrderLineItemPayload } from '@woopos/contracts';
 import type { SqlitePosRepository } from '../../local-db/sqlite-repository.js';
 import type { ConnectorClient } from './connector-client.js';
-import type { GraEvatClient } from './gra-evat.js';
+import { GraFiscalService, type GraEvatClient } from './gra-evat.js';
 
 const REFUNDS_CURSOR_STREAM = 'refunds';
 const MAX_OUTBOX_ATTEMPTS = 10;
@@ -18,15 +18,19 @@ export interface OutboxRunResult {
 
 /**
  * Durable outbox worker that syncs local sales to WooCommerce (with timeout reconciliation),
- * retries offline GRA E-VAT invoices, and polls admin refunds for GRA credit notes.
+ * retries offline GRA E-VAT invoices with idempotency, and polls admin refunds for GRA credit notes.
  */
 export class OutboxWorker {
+  private readonly fiscalService: GraFiscalService;
+
   constructor(
     private readonly db: DatabaseSync,
     private readonly repo: SqlitePosRepository,
     private readonly connector: ConnectorClient,
     private readonly graClient: GraEvatClient,
-  ) {}
+  ) {
+    this.fiscalService = new GraFiscalService(db, graClient);
+  }
 
   async runOnce(nowMs: number = Date.now()): Promise<OutboxRunResult> {
     const nowIso = new Date(nowMs).toISOString();
@@ -81,21 +85,12 @@ export class OutboxWorker {
             quarantined++;
             continue;
           }
-          const res = await this.graClient.submitInvoice(
+          await this.fiscalService.submitInvoiceIdempotent(
             sale,
             payload.items,
             payload.buyerName,
             payload.buyerTin,
           );
-          this.db
-            .prepare("UPDATE local_sales SET fiscal_status = 'SIGNED', fiscal_sdc_id = ?, fiscal_qr = ? WHERE id = ?")
-            .run(res.sdcId, res.qrPayload, sale.id);
-          this.db
-            .prepare(
-              `INSERT INTO fiscal_audit_logs (id, sale_id, event_type, sdc_id, qr_payload, created_at)
-               VALUES (?, ?, 'SIGNED', ?, ?, ?)`,
-            )
-            .run(crypto.randomUUID(), sale.id, res.sdcId, res.qrPayload, new Date(nowMs).toISOString());
           this.db.prepare("UPDATE outbox_events SET status = 'SYNCED' WHERE id = ?").run(id);
           synced++;
         } else if (eventType === 'SHIFT_SYNC' || eventType === 'AUDIT_SYNC') {
@@ -138,7 +133,12 @@ export class OutboxWorker {
     return { processed, synced, failed, quarantined, refundsCreditNoted };
   }
 
-  getDiagnostics(): { pendingCount: number; quarantinedCount: number; oldestPendingAt: string | null } {
+  getDiagnostics(): {
+    pendingCount: number;
+    quarantinedCount: number;
+    oldestPendingAt: string | null;
+    unresolvedFiscalCount: number;
+  } {
     const counts = this.db
       .prepare(
         `SELECT
@@ -149,10 +149,18 @@ export class OutboxWorker {
       )
       .get() as { pending_cnt: number | null; quarantined_cnt: number | null; oldest_pending: string | null };
 
+    const unresolvedFiscal = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM fiscal_submissions
+         WHERE status IN ('UNKNOWN', 'FAILED', 'REQUIRES_RECONCILIATION')`,
+      )
+      .get() as { cnt: number };
+
     return {
       pendingCount: Number(counts.pending_cnt ?? 0),
       quarantinedCount: Number(counts.quarantined_cnt ?? 0),
       oldestPendingAt: counts.oldest_pending ?? null,
+      unresolvedFiscalCount: Number(unresolvedFiscal.cnt ?? 0),
     };
   }
 
@@ -173,9 +181,6 @@ export class OutboxWorker {
     const alreadyProcessedStmt = this.db.prepare(
       'SELECT wc_refund_id FROM processed_refunds WHERE wc_refund_id = ?',
     );
-    const markProcessedStmt = this.db.prepare(
-      'INSERT INTO processed_refunds (wc_refund_id, sale_id, sdc_id, processed_at) VALUES (?, ?, ?, ?)',
-    );
 
     try {
       const res = await this.connector.getRefundChanges(cursor);
@@ -186,13 +191,7 @@ export class OutboxWorker {
           continue;
         }
         try {
-          const cn = await this.graClient.submitCreditNote(refund);
-          markProcessedStmt.run(
-            refund.wcRefundId,
-            refund.saleId,
-            cn.sdcId,
-            new Date().toISOString(),
-          );
+          const cn = await this.fiscalService.submitCreditNoteIdempotent(refund);
           this.repo.appendAuditLog('system', 'GRA_CREDIT_NOTE', {
             wcRefundId: refund.wcRefundId,
             saleId: refund.saleId,
