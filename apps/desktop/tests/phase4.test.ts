@@ -77,6 +77,11 @@ describe('Phase 4: Outbox Worker, Backup & POS UI Server', () => {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
       const route = url.pathname.replace(/^\/wp-json/, '');
 
+      if (req.method === 'POST' && route === '/woopos/v1/shifts') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
       if (req.method === 'POST' && route === '/woopos/v1/orders') {
         res.writeHead(504);
         res.end('Gateway Timeout');
@@ -124,7 +129,7 @@ describe('Phase 4: Outbox Worker, Backup & POS UI Server', () => {
       const worker = new OutboxWorker(db, repo, connector, graClient);
       const res = await worker.runOnce();
 
-      assert.equal(res.synced, 1);
+      assert.equal(res.synced, 2); // SHIFT_SYNC + ORDER_CREATE
       assert.equal(res.failed, 0);
       assert.equal(res.refundsCreditNoted, 1);
       assert.equal(await repo.getPendingOutboxCount(), 0);

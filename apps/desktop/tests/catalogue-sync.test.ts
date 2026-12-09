@@ -26,8 +26,12 @@ describe('ConnectorClient & CatalogueSyncService', () => {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
       const route = url.pathname.replace(/^\/wp-json/, '');
       const timestamp = String(req.headers['x-woopos-timestamp'] ?? '');
+      const nonce = String(req.headers['x-woopos-nonce'] ?? '');
+      const terminal = String(req.headers['x-woopos-terminal'] ?? '');
       const signature = String(req.headers['x-woopos-signature'] ?? '');
-      const canonical = `${timestamp}.${req.method}.${route}.`;
+      const params = new URLSearchParams(url.searchParams);
+      params.sort();
+      const canonical = `${timestamp}.${nonce}.${terminal}.${req.method}.${route}.${params.toString()}.`;
       const expected = crypto.createHmac('sha256', secret).update(canonical).digest('hex');
 
       if (signature !== expected) {

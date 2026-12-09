@@ -90,8 +90,8 @@ export class SqlitePosRepository implements PosRepository {
           id, shift_id, cashier_id, receipt_seq, receipt_number, prev_hash, row_hash,
           status, currency, net_minor, nhil_minor, getfund_minor, vat_minor, discount_minor,
           total_minor, buyer_name, buyer_tin, fiscal_status, fiscal_sdc_id, fiscal_qr,
-          sync_status, wc_order_id, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'COMPLETED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          is_simulation, sync_status, wc_order_id, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'COMPLETED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         sale.id,
@@ -113,6 +113,7 @@ export class SqlitePosRepository implements PosRepository {
         sale.fiscalStatus,
         sale.fiscalSdcId,
         sale.fiscalQr,
+        sale.isSimulation ? 1 : 0,
         sale.syncStatus,
         sale.wcOrderId,
         sale.createdAt,
@@ -121,10 +122,29 @@ export class SqlitePosRepository implements PosRepository {
     const insertItem = this.db.prepare(
       `INSERT INTO local_sale_items (
         id, sale_id, wc_product_id, variation_id, sku_snapshot, name_snapshot,
-        quantity, unit_price_minor, net_minor, nhil_minor, getfund_minor, vat_minor, line_total_minor
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        quantity, unit_price_minor, subtotal_minor, discount_minor, net_minor, nhil_minor, getfund_minor, vat_minor, line_total_minor
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
+    const decrementStock = this.db.prepare(
+      `UPDATE local_products
+       SET cached_stock = cached_stock - ?
+       WHERE wc_product_id = ? AND variation_id = ? AND manage_stock = 1 AND cached_stock >= ?`,
+    );
+    const checkManaged = this.db.prepare(
+      'SELECT manage_stock, name FROM local_products WHERE wc_product_id = ? AND variation_id = ?',
+    );
+
     for (const item of items) {
+      const prodRow = checkManaged.get(item.wcProductId, item.variationId) as
+        | { manage_stock: number; name: string }
+        | undefined;
+      if (prodRow && prodRow.manage_stock === 1) {
+        const decRes = decrementStock.run(item.quantity, item.wcProductId, item.variationId, item.quantity);
+        if (decRes.changes !== 1) {
+          throw new Error(`Insufficient local stock for "${prodRow.name}"`);
+        }
+      }
+
       insertItem.run(
         crypto.randomUUID(),
         sale.id,
@@ -134,6 +154,8 @@ export class SqlitePosRepository implements PosRepository {
         item.name,
         item.quantity,
         item.unitPriceMinor,
+        item.subtotalMinor,
+        item.discountMinor,
         item.netMinor,
         item.nhilMinor,
         item.getfundMinor,
@@ -312,6 +334,7 @@ export class SqlitePosRepository implements PosRepository {
       fiscalStatus: r.fiscal_status as LocalSaleRecord['fiscalStatus'],
       fiscalSdcId: r.fiscal_sdc_id ? String(r.fiscal_sdc_id) : null,
       fiscalQr: r.fiscal_qr ? String(r.fiscal_qr) : null,
+      isSimulation: Number(r.is_simulation ?? 0) === 1,
       syncStatus: r.sync_status as LocalSaleRecord['syncStatus'],
       wcOrderId: r.wc_order_id !== null ? Number(r.wc_order_id) : null,
       createdAt: String(r.created_at),
@@ -371,16 +394,27 @@ export class SqlitePosRepository implements PosRepository {
     return row ? this.mapProductRow(row) : null;
   }
 
-  searchProducts(query: string, limit = 50): ProductChangeDto[] {
+  searchProducts(query: string, limit = 50, offset = 0): ProductChangeDto[] {
     const pattern = `%${query}%`;
     const rows = this.db
       .prepare(
         `SELECT * FROM local_products
          WHERE status = 'publish' AND (name LIKE ? OR sku LIKE ? OR barcode LIKE ?)
-         ORDER BY name ASC LIMIT ?`,
+         ORDER BY name ASC LIMIT ? OFFSET ?`,
       )
-      .all(pattern, pattern, pattern, limit) as Array<Record<string, unknown>>;
+      .all(pattern, pattern, pattern, limit, offset) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapProductRow(r));
+  }
+
+  countProducts(query: string): number {
+    const pattern = `%${query}%`;
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM local_products
+         WHERE status = 'publish' AND (name LIKE ? OR sku LIKE ? OR barcode LIKE ?)`,
+      )
+      .get(pattern, pattern, pattern) as { cnt: number };
+    return Number(row.cnt ?? 0);
   }
 
   upsertCashiers(cashiers: CashierDto[], cachedAtIso: string): void {

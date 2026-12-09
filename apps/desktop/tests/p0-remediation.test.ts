@@ -237,7 +237,10 @@ describe('Stage 1 P0 Remediation Tests (T01-T04, T11)', () => {
     db.close();
   });
 
-  it('T04: production startup config fails closed when required secrets or GRA/printer config are missing', () => {
+  it('T04: startup config fails closed on missing/unknown WOOPOS_ENV or missing prod secrets/TIN', () => {
+    assert.throws(() => resolveRuntimeConfig({}), /WOOPOS_ENV must be explicitly set/);
+    assert.throws(() => resolveRuntimeConfig({ WOOPOS_ENV: 'prod' }), /WOOPOS_ENV must be explicitly set/);
+
     assert.throws(
       () => resolveRuntimeConfig({ WOOPOS_ENV: 'production' }),
       /Production startup aborted/,
@@ -250,9 +253,11 @@ describe('Stage 1 P0 Remediation Tests (T01-T04, T11)', () => {
       WOOPOS_GRA_URL: 'https://evat.gra.gov.gh/api',
       WOOPOS_GRA_KEY: 'gra-key',
       WOOPOS_PRINTER_NAME: 'EPSON TM-T20III',
+      WOOPOS_SHOP_TIN: 'C0009998887',
     });
     assert.equal(prod.env, 'production');
     assert.equal(prod.allowDemoSeeding, false);
+    assert.equal(prod.shopTin, 'C0009998887');
   });
 
   it('T11: records immutable fiscal_audit_logs and quarantines orphan GRA_INVOICE events', async () => {

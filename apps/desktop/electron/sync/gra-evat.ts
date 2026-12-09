@@ -37,6 +37,7 @@ function validateGraResponse(raw: unknown): GraFiscalResponse {
     sdcId: data.sdcId.trim(),
     qrPayload: data.qrPayload.trim(),
     signedAt: typeof data.signedAt === 'string' && data.signedAt ? data.signedAt : new Date().toISOString(),
+    isSimulation: Boolean(data.isSimulation),
   };
 }
 
@@ -175,6 +176,97 @@ export class StubGraEvatClient implements GraEvatClient {
   }
 }
 
+export type MockGraScenario =
+  | 'accepted'
+  | 'rejected'
+  | 'timeout'
+  | 'unavailable'
+  | 'uncertain'
+  | 'duplicate';
+
+/**
+ * Deterministic Track 1 mock GRA provider for testing all fiscal scenarios
+ * (accepted, rejected, timeout, unavailable, uncertain-outcome, duplicate) without live GRA access.
+ * Guarded against construction in production mode.
+ */
+export class MockGraEvatClient implements GraEvatClient {
+  private readonly acceptedInvoices = new Map<string, GraFiscalResponse>();
+  private readonly acceptedCreditNotes = new Map<string, GraFiscalResponse>();
+  public scenario: MockGraScenario;
+
+  constructor(scenario: MockGraScenario = 'accepted') {
+    if (process.env.WOOPOS_ENV === 'production') {
+      throw new Error('MockGraEvatClient cannot be constructed in production mode');
+    }
+    this.scenario = scenario;
+  }
+
+  async submitInvoice(
+    sale: LocalSaleRecord,
+    _items: OrderLineItemPayload[],
+    _buyerName?: string,
+    _buyerTin?: string,
+    submissionRef = `GRA-INV-${sale.id}`,
+  ): Promise<GraFiscalResponse> {
+    if (this.scenario === 'rejected') {
+      throw new Error('GRA E-VAT HTTP 400: Invalid invoice payload (mock)');
+    }
+    if (this.scenario === 'unavailable') {
+      throw new Error('GRA E-VAT HTTP 503: Service unavailable (mock)');
+    }
+    if (this.scenario === 'timeout') {
+      throw new Error('GRA E-VAT request timed out (mock)');
+    }
+    const existing = this.acceptedInvoices.get(submissionRef);
+    if (existing && this.scenario === 'duplicate') {
+      throw new Error(`GRA E-VAT HTTP 409: Duplicate submissionRef ${submissionRef} (mock)`);
+    }
+    const digest = crypto.createHash('sha256').update(submissionRef).digest('hex').slice(0, 10).toUpperCase();
+    const res: GraFiscalResponse = {
+      sdcId: `SDC-SIM-${digest}`,
+      qrPayload: `https://evat.gra.gov.gh/verify?sdc=SDC-SIM-${digest}&rcpt=${encodeURIComponent(sale.receiptNumber)}&mode=SIMULATION`,
+      signedAt: new Date().toISOString(),
+      isSimulation: true,
+    };
+    this.acceptedInvoices.set(submissionRef, res);
+    if (this.scenario === 'uncertain') {
+      throw new Error('GRA E-VAT connection reset after remote accept (mock)');
+    }
+    return res;
+  }
+
+  async reconcileInvoice(submissionRef: string): Promise<GraFiscalResponse | null> {
+    return this.acceptedInvoices.get(submissionRef) ?? null;
+  }
+
+  async submitCreditNote(
+    refund: RefundChangeDto,
+    submissionRef = `GRA-CN-${refund.wcRefundId}-${refund.saleId}`,
+  ): Promise<GraFiscalResponse> {
+    if (this.scenario === 'rejected') {
+      throw new Error('GRA E-VAT HTTP 400: Invalid credit note (mock)');
+    }
+    if (this.scenario === 'unavailable' || this.scenario === 'timeout') {
+      throw new Error(`GRA E-VAT ${this.scenario} (mock)`);
+    }
+    const res: GraFiscalResponse = {
+      sdcId: `SDC-SIM-CN-${refund.wcRefundId}`,
+      qrPayload: `https://evat.gra.gov.gh/verify?cn=${refund.wcRefundId}&amt=${refund.amountMinor}&mode=SIMULATION`,
+      signedAt: new Date().toISOString(),
+      isSimulation: true,
+    };
+    this.acceptedCreditNotes.set(submissionRef, res);
+    if (this.scenario === 'uncertain') {
+      throw new Error('GRA E-VAT connection reset after credit note accept (mock)');
+    }
+    return res;
+  }
+
+  async reconcileCreditNote(submissionRef: string): Promise<GraFiscalResponse | null> {
+    return this.acceptedCreditNotes.get(submissionRef) ?? null;
+  }
+}
+
 export type FiscalSubmissionStatus =
   | 'PENDING'
   | 'SUBMITTING'
@@ -247,18 +339,24 @@ export class GraFiscalService {
   private setSubmissionStatus(
     submissionRef: string,
     status: FiscalSubmissionStatus,
-    details: { sdcId?: string; qrPayload?: string; errorMessage?: string } = {},
+    details: { sdcId?: string; qrPayload?: string; isSimulation?: boolean; errorMessage?: string } = {},
   ): void {
     this.db
       .prepare(
         `UPDATE fiscal_submissions
-         SET status = ?, sdc_id = COALESCE(?, sdc_id), qr_payload = COALESCE(?, qr_payload), error_message = ?, updated_at = ?
+         SET status = ?,
+             sdc_id = COALESCE(?, sdc_id),
+             qr_payload = COALESCE(?, qr_payload),
+             is_simulation = MAX(is_simulation, ?),
+             error_message = ?,
+             updated_at = ?
          WHERE submission_ref = ?`,
       )
       .run(
         status,
         details.sdcId ?? null,
         details.qrPayload ?? null,
+        details.isSimulation ? 1 : 0,
         details.errorMessage ?? null,
         new Date().toISOString(),
         submissionRef,
@@ -324,12 +422,41 @@ export class GraFiscalService {
     res: GraFiscalResponse,
     auditType: 'SIGNED' | 'RECONCILED',
   ): void {
+    const isSim = res.isSimulation ? 1 : 0;
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      this.setSubmissionStatus(submissionRef, 'SIGNED', { sdcId: res.sdcId, qrPayload: res.qrPayload });
+      this.setSubmissionStatus(submissionRef, 'SIGNED', {
+        sdcId: res.sdcId,
+        qrPayload: res.qrPayload,
+        isSimulation: Boolean(res.isSimulation),
+      });
       this.db
-        .prepare("UPDATE local_sales SET fiscal_status = 'SIGNED', fiscal_sdc_id = ?, fiscal_qr = ? WHERE id = ?")
-        .run(res.sdcId, res.qrPayload, saleId);
+        .prepare(
+          "UPDATE local_sales SET fiscal_status = 'SIGNED', fiscal_sdc_id = ?, fiscal_qr = ?, is_simulation = ? WHERE id = ?",
+        )
+        .run(res.sdcId, res.qrPayload, isSim, saleId);
+
+      // P1-02: Propagate signed fiscal metadata to any pending ORDER_CREATE outbox payload.
+      const pendingOrder = this.db
+        .prepare(
+          "SELECT id, payload FROM outbox_events WHERE aggregate_id = ? AND event_type = 'ORDER_CREATE' AND status = 'PENDING' LIMIT 1",
+        )
+        .get(saleId) as { id: string; payload: string } | undefined;
+      if (pendingOrder) {
+        try {
+          const parsed = JSON.parse(pendingOrder.payload) as Record<string, unknown>;
+          parsed.fiscalStatus = 'SIGNED';
+          parsed.fiscalSdcId = res.sdcId;
+          parsed.fiscalQr = res.qrPayload;
+          this.db.prepare('UPDATE outbox_events SET payload = ? WHERE id = ?').run(
+            JSON.stringify(parsed),
+            pendingOrder.id,
+          );
+        } catch {
+          // Leave payload intact if non-JSON
+        }
+      }
+
       this.recordFiscalAudit(saleId, auditType, { sdcId: res.sdcId, qrPayload: res.qrPayload });
       this.db.exec('COMMIT');
     } catch (err) {
@@ -437,6 +564,7 @@ export class GraFiscalService {
         fiscalStatus: 'SIGNED',
         fiscalSdcId: res.sdcId,
         fiscalQr: res.qrPayload,
+        isSimulation: Boolean(res.isSimulation),
       };
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : 'Unknown GRA E-VAT error';

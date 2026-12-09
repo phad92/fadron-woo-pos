@@ -228,7 +228,7 @@ describe('Phase 3: Hardware, GRA E-VAT & PosController', () => {
     });
 
     assert.equal(res.sale.fiscalStatus, 'PENDING');
-    assert.equal(await repo.getPendingOutboxCount(), 2); // ORDER_CREATE + GRA_INVOICE
+    assert.equal(await repo.getPendingOutboxCount(), 3); // SHIFT_SYNC + ORDER_CREATE + GRA_INVOICE
     db.close();
   });
 });

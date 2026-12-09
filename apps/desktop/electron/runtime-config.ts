@@ -13,16 +13,34 @@ export interface ResolvedRuntimeConfig {
   graUrl: string | null;
   graKey: string | null;
   printerName: string;
+  shopName: string;
+  shopTin: string | null;
   allowDemoSeeding: boolean;
+}
+
+function isLocalhostHttp(urlStr: string): boolean {
+  try {
+    const u = new URL(urlStr);
+    return u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '::1');
+  } catch {
+    return false;
+  }
 }
 
 /**
  * Resolves and validates runtime configuration.
+ * Fails closed if WOOPOS_ENV is missing or unrecognized.
  * In production mode (`WOOPOS_ENV=production`), fails closed if any required secret,
- * WordPress URL, GRA E-VAT endpoint/key, or Windows printer name is missing.
+ * HTTPS WordPress URL, GRA E-VAT endpoint/key, merchant TIN, or Windows printer name is missing.
  */
 export function resolveRuntimeConfig(env: NodeJS.ProcessEnv): ResolvedRuntimeConfig {
-  const mode: RuntimeEnvironment = env.WOOPOS_ENV === 'production' ? 'production' : 'development';
+  const rawEnv = env.WOOPOS_ENV?.trim();
+  if (rawEnv !== 'production' && rawEnv !== 'development') {
+    throw new Error(
+      `Startup aborted: WOOPOS_ENV must be explicitly set to 'production' or 'development' (got '${rawEnv ?? ''}')`,
+    );
+  }
+  const mode: RuntimeEnvironment = rawEnv;
   const port = Number(env.WOOPOS_UI_PORT ?? 4173);
   const terminalId = (env.WOOPOS_TERMINAL_ID ?? 'till-1').trim();
   if (!/^[a-z0-9][a-z0-9_-]{1,31}$/i.test(terminalId)) {
@@ -36,6 +54,7 @@ export function resolveRuntimeConfig(env: NodeJS.ProcessEnv): ResolvedRuntimeCon
     if (!env.WOOPOS_GRA_URL?.trim()) missing.push('WOOPOS_GRA_URL');
     if (!env.WOOPOS_GRA_KEY?.trim()) missing.push('WOOPOS_GRA_KEY');
     if (!env.WOOPOS_PRINTER_NAME?.trim()) missing.push('WOOPOS_PRINTER_NAME');
+    if (!env.WOOPOS_SHOP_TIN?.trim()) missing.push('WOOPOS_SHOP_TIN');
 
     if (missing.length > 0) {
       throw new Error(
@@ -43,29 +62,51 @@ export function resolveRuntimeConfig(env: NodeJS.ProcessEnv): ResolvedRuntimeCon
       );
     }
 
+    const wpUrl = env.WOOPOS_WP_URL!.trim();
+    if (!wpUrl.startsWith('https://')) {
+      throw new Error('Production startup aborted: WOOPOS_WP_URL must use https://');
+    }
+    const graUrl = env.WOOPOS_GRA_URL!.trim();
+    if (!graUrl.startsWith('https://')) {
+      throw new Error('Production startup aborted: WOOPOS_GRA_URL must use https://');
+    }
+    const shopTin = env.WOOPOS_SHOP_TIN!.trim();
+    if (!/^[A-Z0-9-]{6,20}$/i.test(shopTin)) {
+      throw new Error('Production startup aborted: WOOPOS_SHOP_TIN has invalid format');
+    }
+
     return {
       env: 'production',
       port,
       terminalId,
-      wpUrl: env.WOOPOS_WP_URL!.trim(),
+      wpUrl,
       hmacSecret: env.WOOPOS_HMAC_SECRET!.trim(),
-      graUrl: env.WOOPOS_GRA_URL!.trim(),
+      graUrl,
       graKey: env.WOOPOS_GRA_KEY!.trim(),
       printerName: env.WOOPOS_PRINTER_NAME!.trim(),
+      shopName: env.WOOPOS_SHOP_NAME?.trim() || 'WooPOS Merchant',
+      shopTin,
       allowDemoSeeding: false,
     };
+  }
+
+  const devWpUrl = env.WOOPOS_WP_URL?.trim() || null;
+  if (devWpUrl && !devWpUrl.startsWith('https://') && !isLocalhostHttp(devWpUrl)) {
+    throw new Error('Development startup aborted: remote WOOPOS_WP_URL must use https:// (plain http:// is only allowed for localhost/127.0.0.1)');
   }
 
   return {
     env: 'development',
     port,
     terminalId,
-    wpUrl: env.WOOPOS_WP_URL?.trim() || null,
+    wpUrl: devWpUrl,
     hmacSecret: env.WOOPOS_HMAC_SECRET?.trim() || 'local-dev-terminal-secret',
     graUrl: env.WOOPOS_GRA_URL?.trim() || null,
     graKey: env.WOOPOS_GRA_KEY?.trim() || null,
     printerName: env.WOOPOS_PRINTER_NAME?.trim() || 'Generic / Text Only',
-    allowDemoSeeding: true,
+    shopName: env.WOOPOS_SHOP_NAME?.trim() || 'WooPOS Ghana (Dev)',
+    shopTin: env.WOOPOS_SHOP_TIN?.trim() || null,
+    allowDemoSeeding: env.WOOPOS_ALLOW_DEMO === '1',
   };
 }
 

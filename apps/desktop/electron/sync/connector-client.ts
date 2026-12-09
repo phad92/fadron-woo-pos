@@ -73,16 +73,32 @@ export class ConnectorClient {
     return this.request('GET', '/woopos/v1/refunds/changes', undefined, qs);
   }
 
+  async syncShift(payload: Record<string, unknown>): Promise<{ ok: boolean }> {
+    return this.request('POST', '/woopos/v1/shifts', payload);
+  }
+
+  async syncAudit(payload: Record<string, unknown>): Promise<{ ok: boolean }> {
+    return this.request('POST', '/woopos/v1/audit', payload);
+  }
+
   private async request<T>(method: 'GET' | 'POST', route: string, payload?: unknown, query?: string): Promise<T> {
     const body = payload === undefined ? '' : JSON.stringify(payload);
     const timestamp = String(Math.floor(Date.now() / 1000));
-    const canonical = [timestamp, method, route, body].join('.');
+    const nonce = crypto.randomUUID();
+    const canonicalQuery = query
+      ? (() => {
+          const p = new URLSearchParams(query);
+          p.sort();
+          return p.toString();
+        })()
+      : '';
+    const canonical = [timestamp, nonce, this.config.terminalId, method, route, canonicalQuery, body].join('.');
     const signature = crypto
       .createHmac('sha256', this.config.hmacSecret)
       .update(canonical)
       .digest('hex');
 
-    const url = `${this.baseUrl}/wp-json${route}${query ? `?${query}` : ''}`;
+    const url = `${this.baseUrl}/wp-json${route}${canonicalQuery ? `?${canonicalQuery}` : ''}`;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
 
@@ -93,6 +109,7 @@ export class ConnectorClient {
           'Content-Type': 'application/json',
           'X-WooPOS-Terminal': this.config.terminalId,
           'X-WooPOS-Timestamp': timestamp,
+          'X-WooPOS-Nonce': nonce,
           'X-WooPOS-Signature': signature,
         },
         body: payload === undefined ? undefined : body,

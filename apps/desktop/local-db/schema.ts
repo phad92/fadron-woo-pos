@@ -71,6 +71,7 @@ CREATE TABLE IF NOT EXISTS local_sales (
   fiscal_status TEXT NOT NULL DEFAULT 'PENDING',
   fiscal_sdc_id TEXT DEFAULT NULL,
   fiscal_qr TEXT DEFAULT NULL,
+  is_simulation INTEGER NOT NULL DEFAULT 0,
   sync_status TEXT NOT NULL DEFAULT 'PENDING',
   wc_order_id INTEGER DEFAULT NULL,
   created_at TEXT NOT NULL
@@ -85,6 +86,8 @@ CREATE TABLE IF NOT EXISTS local_sale_items (
   name_snapshot TEXT NOT NULL,
   quantity INTEGER NOT NULL,
   unit_price_minor INTEGER NOT NULL,
+  subtotal_minor INTEGER NOT NULL DEFAULT 0,
+  discount_minor INTEGER NOT NULL DEFAULT 0,
   net_minor INTEGER NOT NULL,
   nhil_minor INTEGER NOT NULL,
   getfund_minor INTEGER NOT NULL,
@@ -140,6 +143,7 @@ CREATE TABLE IF NOT EXISTS fiscal_audit_logs (
   event_type TEXT NOT NULL,
   sdc_id TEXT DEFAULT NULL,
   qr_payload TEXT DEFAULT NULL,
+  is_simulation INTEGER NOT NULL DEFAULT 0,
   error_message TEXT DEFAULT NULL,
   created_at TEXT NOT NULL
 );
@@ -152,6 +156,7 @@ CREATE TABLE IF NOT EXISTS fiscal_submissions (
   status TEXT NOT NULL CHECK (status IN ('PENDING', 'SUBMITTING', 'UNKNOWN', 'SIGNED', 'FAILED', 'REQUIRES_RECONCILIATION')),
   sdc_id TEXT DEFAULT NULL,
   qr_payload TEXT DEFAULT NULL,
+  is_simulation INTEGER NOT NULL DEFAULT 0,
   error_message TEXT DEFAULT NULL,
   updated_at TEXT NOT NULL,
   created_at TEXT NOT NULL
@@ -190,6 +195,24 @@ export function openPosDatabase(dbPath: string): DatabaseSync {
   const outboxCols = db.prepare('PRAGMA table_info(outbox_events)').all() as Array<{ name: string }>;
   if (!outboxCols.some((c) => c.name === 'locked_until')) {
     db.exec('ALTER TABLE outbox_events ADD COLUMN locked_until TEXT DEFAULT NULL;');
+  }
+
+  const saleCols = db.prepare('PRAGMA table_info(local_sales)').all() as Array<{ name: string }>;
+  if (!saleCols.some((c) => c.name === 'is_simulation')) {
+    db.exec('ALTER TABLE local_sales ADD COLUMN is_simulation INTEGER NOT NULL DEFAULT 0;');
+  }
+
+  const fiscalSubCols = db.prepare('PRAGMA table_info(fiscal_submissions)').all() as Array<{ name: string }>;
+  if (!fiscalSubCols.some((c) => c.name === 'is_simulation')) {
+    db.exec('ALTER TABLE fiscal_submissions ADD COLUMN is_simulation INTEGER NOT NULL DEFAULT 0;');
+  }
+
+  const saleItemCols = db.prepare('PRAGMA table_info(local_sale_items)').all() as Array<{ name: string }>;
+  if (!saleItemCols.some((c) => c.name === 'subtotal_minor')) {
+    db.exec('ALTER TABLE local_sale_items ADD COLUMN subtotal_minor INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!saleItemCols.some((c) => c.name === 'discount_minor')) {
+    db.exec('ALTER TABLE local_sale_items ADD COLUMN discount_minor INTEGER NOT NULL DEFAULT 0;');
   }
 
   const cashierCols = db.prepare('PRAGMA table_info(cached_cashiers)').all() as Array<{ name: string }>;

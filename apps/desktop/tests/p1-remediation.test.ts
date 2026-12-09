@@ -111,7 +111,7 @@ describe('Stage 2 P1 Remediation Tests (T05-T10, T12-T14)', () => {
     assert.equal(res.printStatus, 'FAILED');
     assert.match(res.printError ?? '', /disconnected/);
     assert.equal(repo.listSales().length, 1);
-    assert.equal(await repo.getPendingOutboxCount(), 1);
+    assert.equal(await repo.getPendingOutboxCount(), 2); // SHIFT_SYNC + ORDER_CREATE
     db.close();
   });
 
@@ -351,7 +351,7 @@ describe('Stage 2 P1 Remediation Tests (T05-T10, T12-T14)', () => {
 
     const restoredRepo = new SqlitePosRepository(restoredDb);
     assert.equal(restoredRepo.listSales().length, 1);
-    assert.equal(await restoredRepo.getPendingOutboxCount(), 1);
+    assert.equal(await restoredRepo.getPendingOutboxCount(), 2); // SHIFT_SYNC + ORDER_CREATE
     restoredDb.close();
   });
 });

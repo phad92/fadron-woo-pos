@@ -92,24 +92,48 @@ export class PosController {
   }
 
   openShift(terminalId: string, cashierId: string, openingFloatMinor: number): string {
-    const existing = this.db
-      .prepare('SELECT id FROM local_shifts WHERE terminal_id = ? AND closed_at IS NULL LIMIT 1')
-      .get(terminalId) as { id: string } | undefined;
-    if (existing) {
-      throw new Error(`Terminal ${terminalId} already has an open shift (${existing.id})`);
+    if (!Number.isInteger(openingFloatMinor) || openingFloatMinor < 0) {
+      throw new RangeError('Opening float must be a non-negative integer in minor units');
     }
 
     const shiftId = crypto.randomUUID();
     const openedAt = new Date().toISOString();
-    this.db
-      .prepare(
-        `INSERT INTO local_shifts (id, terminal_id, cashier_id, opening_float_minor, cash_paid_out_minor, opened_at, sync_status)
-         VALUES (?, ?, ?, ?, 0, ?, 'PENDING')`,
-      )
-      .run(shiftId, terminalId, cashierId, openingFloatMinor, openedAt);
 
-    this.repo.appendAuditLog(cashierId, 'SHIFT_OPEN', { shiftId, openingFloatMinor });
-    return shiftId;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const existing = this.db
+        .prepare('SELECT id FROM local_shifts WHERE terminal_id = ? AND closed_at IS NULL LIMIT 1')
+        .get(terminalId) as { id: string } | undefined;
+      if (existing) {
+        throw new Error(`Terminal ${terminalId} already has an open shift (${existing.id})`);
+      }
+
+      this.db
+        .prepare(
+          `INSERT INTO local_shifts (id, terminal_id, cashier_id, opening_float_minor, cash_paid_out_minor, opened_at, sync_status)
+           VALUES (?, ?, ?, ?, 0, ?, 'PENDING')`,
+        )
+        .run(shiftId, terminalId, cashierId, openingFloatMinor, openedAt);
+
+      this.repo.appendAuditLog(cashierId, 'SHIFT_OPEN', { shiftId, openingFloatMinor });
+      this.db
+        .prepare(
+          `INSERT INTO outbox_events (id, event_type, aggregate_id, payload, status, attempts, next_attempt_at, created_at)
+           VALUES (?, 'SHIFT_SYNC', ?, ?, 'PENDING', 0, ?, ?)`,
+        )
+        .run(
+          crypto.randomUUID(),
+          shiftId,
+          JSON.stringify({ shiftId, terminalId, cashierId, status: 'OPEN', openingFloatMinor, openedAt }),
+          openedAt,
+          openedAt,
+        );
+      this.db.exec('COMMIT');
+      return shiftId;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
   }
 
   recordCashPaidOut(
@@ -177,60 +201,97 @@ export class PosController {
   }
 
   closeShift(shiftId: string, cashierId: string, closingCashMinor: number): ShiftZReport {
-    const shift = this.db
-      .prepare('SELECT * FROM local_shifts WHERE id = ?')
-      .get(shiftId) as Record<string, unknown> | undefined;
-
-    if (!shift) {
-      throw new Error(`Shift ${shiftId} not found`);
-    }
-    if (shift.closed_at !== null) {
-      throw new Error(`Shift ${shiftId} is already closed`);
+    if (!Number.isInteger(closingCashMinor) || closingCashMinor < 0) {
+      throw new RangeError('Closing cash must be a non-negative integer in minor units');
     }
 
-    const salesAgg = this.db
-      .prepare(
-        `SELECT COUNT(DISTINCT s.id) AS cnt, COALESCE(SUM(p.amount_minor), 0) AS total_cash
-         FROM local_sales s
-         JOIN local_payments p ON p.sale_id = s.id
-         WHERE s.shift_id = ? AND s.status = 'COMPLETED' AND p.method = 'CASH'`,
-      )
-      .get(shiftId) as { cnt: number; total_cash: number };
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const shift = this.db
+        .prepare('SELECT * FROM local_shifts WHERE id = ?')
+        .get(shiftId) as Record<string, unknown> | undefined;
 
-    const openingFloatMinor = Number(shift.opening_float_minor);
-    const cashPaidOutMinor = Number(shift.cash_paid_out_minor);
-    const cashSalesMinor = Number(salesAgg.total_cash);
-    const expectedCashMinor = openingFloatMinor + cashSalesMinor - cashPaidOutMinor;
-    const varianceMinor = closingCashMinor - expectedCashMinor;
+      if (!shift) {
+        throw new Error(`Shift ${shiftId} not found`);
+      }
+      if (shift.closed_at !== null) {
+        throw new Error(`Shift ${shiftId} is already closed`);
+      }
 
-    const updateRes = this.db
-      .prepare(
-        "UPDATE local_shifts SET closing_cash_minor = ?, closed_at = ?, sync_status = 'PENDING' WHERE id = ? AND closed_at IS NULL",
-      )
-      .run(closingCashMinor, new Date().toISOString(), shiftId);
+      const salesAgg = this.db
+        .prepare(
+          `SELECT COUNT(DISTINCT s.id) AS cnt, COALESCE(SUM(p.amount_minor), 0) AS total_cash
+           FROM local_sales s
+           JOIN local_payments p ON p.sale_id = s.id
+           WHERE s.shift_id = ? AND s.status = 'COMPLETED' AND p.method = 'CASH'`,
+        )
+        .get(shiftId) as { cnt: number; total_cash: number };
 
-    if (updateRes.changes !== 1) {
-      throw new Error(`Shift ${shiftId} is already closed`);
+      const openingFloatMinor = Number(shift.opening_float_minor);
+      const cashPaidOutMinor = Number(shift.cash_paid_out_minor);
+      const cashSalesMinor = Number(salesAgg.total_cash);
+      const expectedCashMinor = openingFloatMinor + cashSalesMinor - cashPaidOutMinor;
+      const varianceMinor = closingCashMinor - expectedCashMinor;
+      const closedAt = new Date().toISOString();
+
+      const updateRes = this.db
+        .prepare(
+          "UPDATE local_shifts SET closing_cash_minor = ?, closed_at = ?, sync_status = 'PENDING' WHERE id = ? AND closed_at IS NULL",
+        )
+        .run(closingCashMinor, closedAt, shiftId);
+
+      if (updateRes.changes !== 1) {
+        throw new Error(`Shift ${shiftId} is already closed`);
+      }
+
+      this.repo.appendAuditLog(cashierId, 'SHIFT_CLOSE', {
+        shiftId,
+        expectedCashMinor,
+        closingCashMinor,
+        varianceMinor,
+      });
+
+      this.db
+        .prepare(
+          `INSERT INTO outbox_events (id, event_type, aggregate_id, payload, status, attempts, next_attempt_at, created_at)
+           VALUES (?, 'SHIFT_SYNC', ?, ?, 'PENDING', 0, ?, ?)`,
+        )
+        .run(
+          crypto.randomUUID(),
+          shiftId,
+          JSON.stringify({
+            shiftId,
+            terminalId: String(shift.terminal_id),
+            cashierId: String(shift.cashier_id),
+            status: 'CLOSED',
+            openingFloatMinor,
+            cashPaidOutMinor,
+            closingCashMinor,
+            expectedCashMinor,
+            varianceMinor,
+            openedAt: String(shift.opened_at),
+            closedAt,
+          }),
+          closedAt,
+          closedAt,
+        );
+
+      this.db.exec('COMMIT');
+      return {
+        shiftId,
+        cashierId: String(shift.cashier_id),
+        openingFloatMinor,
+        cashSalesMinor,
+        cashPaidOutMinor,
+        expectedCashMinor,
+        closingCashMinor,
+        varianceMinor,
+        saleCount: Number(salesAgg.cnt),
+      };
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
     }
-
-    this.repo.appendAuditLog(cashierId, 'SHIFT_CLOSE', {
-      shiftId,
-      expectedCashMinor,
-      closingCashMinor,
-      varianceMinor,
-    });
-
-    return {
-      shiftId,
-      cashierId: String(shift.cashier_id),
-      openingFloatMinor,
-      cashSalesMinor,
-      cashPaidOutMinor,
-      expectedCashMinor,
-      closingCashMinor,
-      varianceMinor,
-      saleCount: Number(salesAgg.cnt),
-    };
   }
 
   async completeCashSale(input: CompleteSaleInput): Promise<CompleteSaleResult> {
@@ -253,7 +314,7 @@ export class PosController {
 
     // 2. Resolve authoritative product attributes from trusted local_products table.
     const lookupProduct = this.db.prepare(
-      'SELECT wc_product_id, variation_id, sku, name, price_minor, tax_class, status FROM local_products WHERE wc_product_id = ? AND variation_id = ?',
+      'SELECT wc_product_id, variation_id, sku, name, price_minor, tax_class, manage_stock, cached_stock, status FROM local_products WHERE wc_product_id = ? AND variation_id = ?',
     );
     const resolvedItems = input.items.map((item) => {
       if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
@@ -272,6 +333,8 @@ export class PosController {
             name: string;
             price_minor: number;
             tax_class: string;
+            manage_stock: number;
+            cached_stock: number | null;
             status: string;
           }
         | undefined;
@@ -281,6 +344,11 @@ export class PosController {
       }
       if (row.status !== 'publish') {
         throw new Error(`Product "${row.name}" is not sellable (status: ${row.status})`);
+      }
+      if (row.manage_stock === 1 && (row.cached_stock === null || row.cached_stock < item.quantity)) {
+        throw new Error(
+          `Insufficient local stock for "${row.name}": available ${row.cached_stock ?? 0}, requested ${item.quantity}`,
+        );
       }
 
       return {
@@ -429,8 +497,8 @@ export class PosController {
       name: String(r.name_snapshot),
       quantity: Number(r.quantity),
       unitPriceMinor: Number(r.unit_price_minor),
-      subtotalMinor: Number(r.net_minor),
-      discountMinor: 0,
+      subtotalMinor: Number(r.subtotal_minor) || Number(r.unit_price_minor) * Number(r.quantity),
+      discountMinor: Number(r.discount_minor ?? 0),
       netMinor: Number(r.net_minor),
       nhilMinor: Number(r.nhil_minor),
       getfundMinor: Number(r.getfund_minor),

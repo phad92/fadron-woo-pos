@@ -136,7 +136,7 @@ export function buildEscPosReceipt(settings: PrinterSettings, opts: ReceiptPrint
 
   if (opts.sale.fiscalStatus === 'SIGNED' && opts.sale.fiscalSdcId) {
     lines.push(`GRA SDC ID: ${opts.sale.fiscalSdcId}`);
-    if (opts.sale.fiscalQr?.includes('mode=SIMULATION')) {
+    if (opts.sale.isSimulation || opts.sale.fiscalQr?.includes('mode=SIMULATION')) {
       lines.push('*** SIMULATION / TEST RECEIPT ***');
     }
   } else {

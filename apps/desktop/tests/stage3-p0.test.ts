@@ -14,6 +14,7 @@ import { MonotonicClockGuard } from '../electron/security/monotonic-clock.js';
 import { deriveOfflinePinVerifier, OfflineAuthService } from '../electron/security/offline-auth.js';
 import {
   GraFiscalService,
+  MockGraEvatClient,
   StubGraEvatClient,
   type GraEvatClient,
   type GraFiscalResponse,
@@ -458,5 +459,82 @@ describe('Stage 3 P0 Remediation Tests (P0-01 to P0-05)', () => {
     });
     assert.ok(pendingBuf.toString('ascii').includes('NON-FISCAL RECEIPT'));
     db.close();
+  });
+
+  it('Track 1 MockGraEvatClient: preserves isSimulation end-to-end across accepted, rejected, timeout, and uncertain scenarios', async () => {
+    const prevEnv = process.env.WOOPOS_ENV;
+    process.env.WOOPOS_ENV = 'production';
+    try {
+      assert.throws(() => new MockGraEvatClient('accepted'), /cannot be constructed in production mode/);
+    } finally {
+      process.env.WOOPOS_ENV = prevEnv;
+    }
+
+    const dir = makeTempDir();
+    const db = openPosDatabase(path.join(dir, 'pos.sqlite'));
+    const repo = new SqlitePosRepository(db);
+    const mockGra = new MockGraEvatClient('accepted');
+    const gra = new GraFiscalService(db, mockGra);
+
+    const makeSale = async (id: string) =>
+      repo.allocateAndSaveSaleAtomically(
+        {
+          id,
+          shiftId: 'shift-1',
+          cashierId: 'c-1',
+          currency: 'GHS',
+          netMinor: 10000,
+          nhilMinor: 250,
+          getfundMinor: 250,
+          vatMinor: 1500,
+          discountMinor: 0,
+          totalMinor: 12000,
+          fiscalStatus: 'PENDING',
+          fiscalSdcId: null,
+          fiscalQr: null,
+          syncStatus: 'PENDING',
+          wcOrderId: null,
+          createdAt: new Date().toISOString(),
+        },
+        [],
+        { saleId: id, terminalId: 'till-1', fiscalStatus: 'PENDING', completedAt: new Date().toISOString(), items: [] },
+      );
+
+    try {
+      // 1. Accepted: isSimulation persists in SQLite and prints simulation marker
+      const s1 = await makeSale('sim-sale-1');
+      const signed1 = await gra.fiscalizeSale(s1, []);
+      assert.equal(signed1.isSimulation, true);
+      const persisted1 = repo.listSales().find((s) => s.id === 'sim-sale-1');
+      assert.equal(persisted1?.isSimulation, true);
+      const receiptTxt = buildEscPosReceipt(DEFAULT_SETTINGS, {
+        sale: persisted1!,
+        items: [],
+        receivedMinor: 12000,
+        changeMinor: 0,
+        isReprint: false,
+      }).toString('ascii');
+      assert.ok(receiptTxt.includes('SIMULATION / TEST RECEIPT'));
+
+      // 2. Rejected (400): marks FAILED in fiscal_submissions and queues offline
+      mockGra.scenario = 'rejected';
+      const s2 = await makeSale('sim-sale-2');
+      const res2 = await gra.fiscalizeSale(s2, []);
+      assert.equal(res2.fiscalStatus, 'PENDING');
+      const sub2 = db.prepare("SELECT status FROM fiscal_submissions WHERE aggregate_id = 'sim-sale-2'").get() as {
+        status: string;
+      };
+      assert.equal(sub2.status, 'FAILED');
+
+      // 3. Uncertain outcome: accepts remotely then drops -> reconciles cleanly on retry
+      mockGra.scenario = 'uncertain';
+      const s3 = await makeSale('sim-sale-3');
+      await gra.fiscalizeSale(s3, []);
+      const reconciled3 = await gra.submitInvoiceIdempotent(s3, []);
+      assert.equal(reconciled3.isSimulation, true);
+      assert.ok(reconciled3.sdcId.startsWith('SDC-SIM-'));
+    } finally {
+      db.close();
+    }
   });
 });

@@ -69,16 +69,103 @@ class WooPOS_Orders_Endpoint
             }
 
             $resolved_items = [];
-            foreach ($data['items'] as $item) {
+            $prices_include_tax = wc_prices_include_tax();
+            $computed_net_minor = 0;
+            $computed_nhil_minor = 0;
+            $computed_getfund_minor = 0;
+            $computed_vat_minor = 0;
+            $computed_total_minor = 0;
+
+            foreach ($data['items'] as $idx => $item) {
+                if (!is_array($item)) {
+                    return new WP_Error('woopos_bad_item', "Item {$idx} must be an object.", ['status' => 422]);
+                }
+                $qty = $item['quantity'] ?? null;
+                if (!is_int($qty) || $qty <= 0) {
+                    return new WP_Error('woopos_invalid_quantity', "Item {$idx} quantity must be a positive integer.", ['status' => 422]);
+                }
+                $discount_minor = $item['discountMinor'] ?? 0;
+                if (!is_int($discount_minor) || $discount_minor < 0) {
+                    return new WP_Error('woopos_invalid_discount', "Item {$idx} discountMinor must be a non-negative integer.", ['status' => 422]);
+                }
+
                 $product_id = !empty($item['variationId']) ? (int) $item['variationId'] : (int) ($item['wcProductId'] ?? 0);
                 $product = wc_get_product($product_id);
-                if (!$product) {
-                    return new WP_Error('woopos_product_missing', "Product {$product_id} not found.", ['status' => 422]);
+                if (!$product || $product->get_status() !== 'publish') {
+                    return new WP_Error('woopos_product_missing', "Product {$product_id} not found or not sellable.", ['status' => 422]);
                 }
+
+                $auth_unit_minor = (int) round((float) $product->get_price() * 100);
+                $submitted_unit_minor = $item['unitPriceMinor'] ?? null;
+                if (!is_int($submitted_unit_minor) || $submitted_unit_minor !== $auth_unit_minor) {
+                    return new WP_Error(
+                        'woopos_price_mismatch',
+                        "Item {$idx} unitPriceMinor ({$submitted_unit_minor}) does not match WooCommerce price ({$auth_unit_minor}).",
+                        ['status' => 422],
+                    );
+                }
+
+                $subtotal_minor = $auth_unit_minor * $qty;
+                if ($discount_minor > $subtotal_minor) {
+                    return new WP_Error('woopos_invalid_discount', "Item {$idx} discountMinor exceeds subtotalMinor.", ['status' => 422]);
+                }
+
+                $tax_base = $subtotal_minor - $discount_minor;
+                $tax_class = (string) ($product->get_tax_class() ?: 'standard');
+                if ($tax_class === 'exempt' || $tax_class === 'zero-rate' || $tax_base === 0) {
+                    $line_net = $tax_base;
+                    $line_nhil = 0;
+                    $line_getfund = 0;
+                    $line_vat = 0;
+                    $line_total = $tax_base;
+                } elseif ($prices_include_tax) {
+                    $approx_net = (int) round($tax_base / 1.2);
+                    $line_nhil = (int) round($approx_net * 0.025);
+                    $line_getfund = (int) round($approx_net * 0.025);
+                    $line_vat = (int) round($approx_net * 0.15);
+                    $line_net = $tax_base - $line_nhil - $line_getfund - $line_vat;
+                    $line_total = $tax_base;
+                } else {
+                    $line_net = $tax_base;
+                    $line_nhil = (int) round($line_net * 0.025);
+                    $line_getfund = (int) round($line_net * 0.025);
+                    $line_vat = (int) round($line_net * 0.15);
+                    $line_total = $line_net + $line_nhil + $line_getfund + $line_vat;
+                }
+
+                $submitted_line_total = $item['lineTotalMinor'] ?? null;
+                if (!is_int($submitted_line_total) || $submitted_line_total !== $line_total) {
+                    return new WP_Error(
+                        'woopos_line_total_mismatch',
+                        "Item {$idx} lineTotalMinor ({$submitted_line_total}) does not match server calculation ({$line_total}).",
+                        ['status' => 422],
+                    );
+                }
+
+                $computed_net_minor += $line_net;
+                $computed_nhil_minor += $line_nhil;
+                $computed_getfund_minor += $line_getfund;
+                $computed_vat_minor += $line_vat;
+                $computed_total_minor += $line_total;
+
                 $resolved_items[] = [
                     'product' => $product,
-                    'item' => $item,
+                    'qty' => $qty,
+                    'subtotal_minor' => $subtotal_minor,
+                    'net_minor' => $line_net,
+                    'nhil_minor' => $line_nhil,
+                    'getfund_minor' => $line_getfund,
+                    'vat_minor' => $line_vat,
                 ];
+            }
+
+            $submitted_total_minor = $data['totalMinor'] ?? null;
+            if (!is_int($submitted_total_minor) || $submitted_total_minor !== $computed_total_minor) {
+                return new WP_Error(
+                    'woopos_order_total_mismatch',
+                    "Submitted totalMinor ({$submitted_total_minor}) does not match server calculation ({$computed_total_minor}).",
+                    ['status' => 422],
+                );
             }
 
             $order = wc_create_order(['status' => 'pending']);
@@ -109,15 +196,13 @@ class WooPOS_Orders_Endpoint
 
             foreach ($resolved_items as $entry) {
                 $product = $entry['product'];
-                $item = $entry['item'];
+                $qty = $entry['qty'];
+                $net_major = $entry['net_minor'] / 100;
+                $subtotal_major = $entry['subtotal_minor'] / 100;
 
-                $qty = max(1, (int) ($item['quantity'] ?? 1));
-                $net_major = ((int) ($item['netMinor'] ?? 0)) / 100;
-                $subtotal_major = ((int) ($item['subtotalMinor'] ?? 0)) / 100;
-
-                $nhil_minor = (int) ($item['nhilMinor'] ?? 0);
-                $getfund_minor = (int) ($item['getfundMinor'] ?? 0);
-                $vat_minor = (int) ($item['vatMinor'] ?? 0);
+                $nhil_minor = $entry['nhil_minor'];
+                $getfund_minor = $entry['getfund_minor'];
+                $vat_minor = $entry['vat_minor'];
 
                 $total_nhil_minor += $nhil_minor;
                 $total_getfund_minor += $getfund_minor;

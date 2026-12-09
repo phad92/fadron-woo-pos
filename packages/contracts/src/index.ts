@@ -125,6 +125,7 @@ export interface LocalSaleRecord {
   fiscalStatus: FiscalStatus;
   fiscalSdcId: string | null;
   fiscalQr: string | null;
+  isSimulation?: boolean;
   syncStatus: SyncStatus;
   wcOrderId: number | null;
   createdAt: string;

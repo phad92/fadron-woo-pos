@@ -23,6 +23,7 @@ export interface OutboxRunResult {
  */
 export class OutboxWorker {
   private readonly fiscalService: GraFiscalService;
+  private inFlightRun: Promise<OutboxRunResult> | null = null;
 
   constructor(
     private readonly db: DatabaseSync,
@@ -34,6 +35,16 @@ export class OutboxWorker {
   }
 
   async runOnce(nowMs: number = Date.now()): Promise<OutboxRunResult> {
+    if (this.inFlightRun) {
+      return this.inFlightRun;
+    }
+    this.inFlightRun = this.executeRunOnce(nowMs).finally(() => {
+      this.inFlightRun = null;
+    });
+    return this.inFlightRun;
+  }
+
+  private async executeRunOnce(nowMs: number): Promise<OutboxRunResult> {
     const nowIso = new Date(nowMs).toISOString();
     const leaseUntilIso = new Date(nowMs + OUTBOX_LEASE_MS).toISOString();
 
@@ -113,7 +124,16 @@ export class OutboxWorker {
           );
           this.db.prepare("UPDATE outbox_events SET status = 'SYNCED', locked_until = NULL WHERE id = ?").run(id);
           synced++;
-        } else if (eventType === 'SHIFT_SYNC' || eventType === 'AUDIT_SYNC') {
+        } else if (eventType === 'SHIFT_SYNC') {
+          const payload = JSON.parse(String(ev.payload)) as Record<string, unknown>;
+          await this.connector.syncShift(payload);
+          this.db.prepare("UPDATE local_shifts SET sync_status = 'SYNCED' WHERE id = ?").run(aggregateId);
+          this.db.prepare("UPDATE outbox_events SET status = 'SYNCED', locked_until = NULL WHERE id = ?").run(id);
+          synced++;
+        } else if (eventType === 'AUDIT_SYNC') {
+          const payload = JSON.parse(String(ev.payload)) as Record<string, unknown>;
+          await this.connector.syncAudit(payload);
+          this.db.prepare("UPDATE local_audit_logs SET sync_status = 'SYNCED' WHERE id = ?").run(aggregateId);
           this.db.prepare("UPDATE outbox_events SET status = 'SYNCED', locked_until = NULL WHERE id = ?").run(id);
           synced++;
         } else {

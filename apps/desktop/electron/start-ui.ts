@@ -26,15 +26,26 @@ const db = openPosDatabase(dbPath);
 const repo = new SqlitePosRepository(db);
 const graFiscal = new GraFiscalService(db, graClient);
 
-let printerSettings: PrinterSettings = {
+const defaultPrinterSettings: PrinterSettings = {
   printerName: cfg.printerName,
   paperWidth: '80mm',
   drawerPin: 'pin2',
   qrMode: 'native',
   autoCut: true,
-  shopName: process.env.WOOPOS_SHOP_NAME || 'WooPOS Ghana',
-  shopTin: process.env.WOOPOS_SHOP_TIN || 'C0001234567',
+  shopName: cfg.shopName,
+  ...(cfg.shopTin ? { shopTin: cfg.shopTin } : {}),
 };
+
+let printerSettings: PrinterSettings = { ...defaultPrinterSettings };
+const savedPrinterJson = repo.getSetting('printer_settings');
+if (savedPrinterJson) {
+  try {
+    const parsed = JSON.parse(savedPrinterJson) as Partial<PrinterSettings>;
+    printerSettings = { ...defaultPrinterSettings, ...parsed };
+  } catch {
+    // Keep defaults on malformed saved JSON
+  }
+}
 
 if (cfg.allowDemoSeeding) {
   if (repo.searchProducts('', 1).length === 0) {
@@ -137,6 +148,7 @@ const server = createPosUiServer({
   getPrinterSettings: () => printerSettings,
   updatePrinterSettings: (next) => {
     printerSettings = { ...printerSettings, ...next };
+    repo.setSetting('printer_settings', JSON.stringify(printerSettings));
   },
   getConnectorSettings: () => ({
     wpUrl: activeWpUrl,

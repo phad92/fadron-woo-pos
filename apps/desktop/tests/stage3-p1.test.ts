@@ -338,10 +338,10 @@ describe('Stage 3 P1 Remediation Tests (P1-02, P1-03)', () => {
 
   it('P1-01: validates terminalId format and propagates configured terminalId without till-1 fallback', () => {
     assert.throws(
-      () => resolveRuntimeConfig({ WOOPOS_TERMINAL_ID: 'bad id!' }),
+      () => resolveRuntimeConfig({ WOOPOS_ENV: 'development', WOOPOS_TERMINAL_ID: 'bad id!' }),
       /Invalid WOOPOS_TERMINAL_ID/,
     );
-    const cfg = resolveRuntimeConfig({ WOOPOS_TERMINAL_ID: 'accra-till-02' });
+    const cfg = resolveRuntimeConfig({ WOOPOS_ENV: 'development', WOOPOS_TERMINAL_ID: 'accra-till-02' });
     assert.equal(cfg.terminalId, 'accra-till-02');
   });
 

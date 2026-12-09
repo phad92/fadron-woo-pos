@@ -424,10 +424,21 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
           return;
         }
         const body = await readJson(req);
+        const loginCashierId = String(body.cashierId ?? '');
+        const shiftState = inspectTerminalShiftState();
+        const cashierRow = opts.db
+          .prepare('SELECT role FROM cached_cashiers WHERE id = ?')
+          .get(loginCashierId) as { role?: string } | undefined;
+        const isSupRole = cashierRow?.role === 'supervisor' || cashierRow?.role === 'admin';
+        const allowOpenShiftTtl = Boolean(
+          !shiftState.integrityError &&
+            shiftState.openShift &&
+            (shiftState.openShift.cashier_id === loginCashierId || isSupRole),
+        );
         const result = opts.authService.authenticateOffline(
-          String(body.cashierId ?? ''),
+          loginCashierId,
           String(body.pin ?? ''),
-          Boolean(activeShiftId),
+          allowOpenShiftTtl,
         );
         if (!result.ok || !result.cashier) {
           sendJson(res, 401, result);
@@ -559,18 +570,56 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
         return;
       }
 
-      if (req.method === 'GET' && pathname === '/api/sales') {
+      if (req.method === 'GET' && pathname === '/api/products') {
         if (!requireCashier(req, res)) return;
-        sendJson(res, 200, { sales: opts.repo.listSales() });
+        const q = (url.searchParams.get('q') ?? '').trim();
+        const page = Math.max(1, Math.floor(Number(url.searchParams.get('page') ?? 1) || 1));
+        const limit = Math.min(200, Math.max(1, Math.floor(Number(url.searchParams.get('limit') ?? 50) || 50)));
+        const offset = (page - 1) * limit;
+        const products = opts.repo.searchProducts(q, limit, offset);
+        const total = opts.repo.countProducts(q);
+        sendJson(res, 200, { products, total, page, limit });
+        return;
+      }
+
+      const barcodeMatch = pathname.match(/^\/api\/products\/barcode\/([^/]+)$/);
+      if (req.method === 'GET' && barcodeMatch) {
+        if (!requireCashier(req, res)) return;
+        const product = opts.repo.findProductByBarcode(decodeURIComponent(barcodeMatch[1]));
+        if (!product) {
+          sendJson(res, 404, { error: 'Product not found' });
+          return;
+        }
+        sendJson(res, 200, { product });
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/api/sales') {
+        const auth = requireCashier(req, res);
+        if (!auth) return;
+        const isPrivileged = auth.cashier.role === 'supervisor' || auth.cashier.role === 'admin';
+        const allSales = opts.repo.listSales();
+        const sales = isPrivileged ? allSales : allSales.filter((s) => s.cashierId === auth.cashier.id);
+        sendJson(res, 200, { sales });
         return;
       }
 
       const saleDetailMatch = pathname.match(/^\/api\/sales\/([^/]+)$/);
       if (req.method === 'GET' && saleDetailMatch) {
-        if (!requireCashier(req, res)) return;
+        const auth = requireCashier(req, res);
+        if (!auth) return;
         const sale = opts.repo.listSales().find((s) => s.id === saleDetailMatch[1]);
         if (!sale) {
           sendJson(res, 404, { error: 'Sale not found' });
+          return;
+        }
+        const isPrivileged = auth.cashier.role === 'supervisor' || auth.cashier.role === 'admin';
+        if (!isPrivileged && sale.cashierId !== auth.cashier.id) {
+          opts.repo.appendAuditLog(auth.cashier.id, 'AUTHORIZATION_DENIED', {
+            action: 'GET /api/sales/:id',
+            saleId: sale.id,
+          });
+          sendJson(res, 403, { error: 'Forbidden: you can only view your own sales.' });
           return;
         }
         const itemRows = opts.db
@@ -670,6 +719,20 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
       if (req.method === 'POST' && reprintMatch) {
         const auth = requireCashier(req, res);
         if (!auth) return;
+        const sale = opts.repo.listSales().find((s) => s.id === reprintMatch[1]);
+        if (!sale) {
+          sendJson(res, 404, { error: 'Sale not found' });
+          return;
+        }
+        const isPrivileged = auth.cashier.role === 'supervisor' || auth.cashier.role === 'admin';
+        if (!isPrivileged && sale.cashierId !== auth.cashier.id) {
+          opts.repo.appendAuditLog(auth.cashier.id, 'AUTHORIZATION_DENIED', {
+            action: 'POST /api/sales/:id/reprint',
+            saleId: sale.id,
+          });
+          sendJson(res, 403, { error: 'Forbidden: you can only reprint your own sales.' });
+          return;
+        }
         await opts.controller.reprintReceipt(reprintMatch[1], auth.cashier.id);
         sendJson(res, 200, { ok: true });
         return;
@@ -762,17 +825,32 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
       }
 
       if (req.method === 'GET' && pathname === '/api/shifts/paid-outs') {
-        if (!requireCashier(req, res)) return;
-        const rows = opts.db
-          .prepare(
-            `SELECT a.id, a.actor_id, a.payload, a.created_at, c.name AS actor_name
-             FROM local_audit_logs a
-             LEFT JOIN cached_cashiers c ON c.id = a.actor_id
-             WHERE a.action = 'CASH_PAID_OUT'
-             ORDER BY a.created_at DESC
-             LIMIT 1000`,
-          )
-          .all() as Array<Record<string, unknown>>;
+        const auth = requireCashier(req, res);
+        if (!auth) return;
+        const isPrivileged = auth.cashier.role === 'supervisor' || auth.cashier.role === 'admin';
+        const rows = (
+          isPrivileged
+            ? opts.db
+                .prepare(
+                  `SELECT a.id, a.actor_id, a.payload, a.created_at, c.name AS actor_name
+                   FROM local_audit_logs a
+                   LEFT JOIN cached_cashiers c ON c.id = a.actor_id
+                   WHERE a.action = 'CASH_PAID_OUT'
+                   ORDER BY a.created_at DESC
+                   LIMIT 1000`,
+                )
+                .all()
+            : opts.db
+                .prepare(
+                  `SELECT a.id, a.actor_id, a.payload, a.created_at, c.name AS actor_name
+                   FROM local_audit_logs a
+                   LEFT JOIN cached_cashiers c ON c.id = a.actor_id
+                   WHERE a.action = 'CASH_PAID_OUT' AND a.actor_id = ?
+                   ORDER BY a.created_at DESC
+                   LIMIT 1000`,
+                )
+                .all(auth.cashier.id)
+        ) as Array<Record<string, unknown>>;
 
         const records = rows.map((r) => {
           let parsed: { shiftId?: string; amountMinor?: number; reference?: string } = {};
@@ -974,8 +1052,10 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
         } catch {
           throw new RangeError('Invalid WordPress URL format.');
         }
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-          throw new RangeError('WordPress URL must use http:// or https://.');
+        const isLocal =
+          parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '::1';
+        if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLocal && process.env.WOOPOS_ENV !== 'production')) {
+          throw new RangeError('Remote WordPress URL must use https:// (plain http:// is only allowed on localhost in development).');
         }
         const hmacSecret = typeof body.hmacSecret === 'string' && body.hmacSecret.trim() ? body.hmacSecret.trim() : undefined;
         opts.updateConnectorSettings?.({ wpUrl: wpUrl.replace(/\/+$/, ''), hmacSecret });
@@ -1026,7 +1106,7 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
       }
       if (
         err instanceof Error &&
-        /^(Insufficient cash tender|Cannot complete sale|Active open shift|Shift |Product .* not (found|sellable)|Terminal .* already has an open shift)/.test(
+        /^(Insufficient cash tender|Insufficient local stock|Cannot complete sale|Active open shift|Shift |Product .* not (found|sellable)|Terminal .* already has an open shift)/.test(
           err.message,
         )
       ) {
