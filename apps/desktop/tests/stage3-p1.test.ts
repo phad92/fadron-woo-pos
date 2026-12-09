@@ -427,4 +427,32 @@ describe('Stage 3 P1 Remediation Tests (P1-02, P1-03)', () => {
       db.close();
     }
   });
+
+  it('Cash Paid Out: blocks payouts exceeding available drawer cash and allows valid payouts within float', () => {
+    const dir = makeTempDir();
+    const db = openPosDatabase(path.join(dir, 'pos.sqlite'));
+    const repo = new SqlitePosRepository(db);
+    const ctrl = new PosController(
+      db,
+      repo,
+      new GraFiscalService(db, new StubGraEvatClient(false)),
+      new MemoryPrinterTransport(),
+      () => DEFAULT_SETTINGS,
+    );
+    try {
+      const shiftId = ctrl.openShift('till-1', 'c-1', 5000); // GHS 50.00 float
+      assert.throws(
+        () => ctrl.recordCashPaidOut(shiftId, 'c-1', 6000, 'Excess payout', 'sup-1'),
+        /Insufficient drawer cash/,
+      );
+      const res = ctrl.recordCashPaidOut(shiftId, 'c-1', 3000, 'Courier fee', 'sup-1');
+      assert.equal(res.availableCashMinor, 2000);
+      assert.throws(
+        () => ctrl.recordCashPaidOut(shiftId, 'c-1', 2500, 'Second excess payout', 'sup-1'),
+        /Insufficient drawer cash/,
+      );
+    } finally {
+      db.close();
+    }
+  });
 });

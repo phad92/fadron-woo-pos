@@ -501,6 +501,57 @@
           <div id="zreport-body" class="tax-summary"></div>
         </div>
       </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <h3>Cash Paid Out Records</h3>
+            <p class="muted">Audit log of all cash removed from the drawer during shifts.</p>
+          </div>
+          <div class="panel-actions">
+            <button type="button" class="btn btn-primary btn-sm" id="export-paidouts-csv">Export CSV</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="refresh-paidouts-btn">Refresh</button>
+          </div>
+        </div>
+        <div class="reconcile-toolbar">
+          <input type="search" id="paidouts-search" class="search-input search-input-sm" placeholder="Quick search reference, cashier, or shift..." />
+          <button type="button" class="btn btn-ghost btn-sm" id="open-paidouts-filters-btn">Filters <span class="badge badge-muted" id="paidouts-active-filter-cnt" hidden>0</span></button>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Date &amp; Time</th>
+                <th>Shift</th>
+                <th>Cashier</th>
+                <th>Reference / Reason</th>
+                <th>Amount</th>
+              </tr>
+            </thead>
+            <tbody id="paidouts-tbody"></tbody>
+          </table>
+        </div>
+        <div class="pagination-bar" id="paidouts-pagination">
+          <div class="pagination-left">
+            <span class="muted" id="paidouts-page-info">Page 1 of 1</span>
+            <label class="page-size-label muted">
+              Per page
+              <select id="paidouts-page-size" class="page-size-select">
+                <option value="10">10</option>
+                <option value="15" selected>15</option>
+                <option value="25">25</option>
+                <option value="50">50</option>
+                <option value="100">100</option>
+              </select>
+            </label>
+          </div>
+          <div class="panel-actions">
+            <button type="button" class="btn btn-ghost btn-sm" id="paidouts-prev-btn">Prev</button>
+            <div class="page-numbers" id="paidouts-page-numbers"></div>
+            <button type="button" class="btn btn-ghost btn-sm" id="paidouts-next-btn">Next</button>
+          </div>
+        </div>
+      </section>
     </main>
 
     <!-- CASHIERS / USER MANAGEMENT VIEW -->
@@ -698,6 +749,36 @@
     </div>
   </dialog>
 
+  <!-- CASH PAID OUT FILTERS MODAL -->
+  <dialog id="paidouts-filter-dialog" aria-labelledby="paidouts-filter-title">
+    <div class="dialog-head">
+      <h1 id="paidouts-filter-title">Filter Cash Paid Out Records</h1>
+      <button type="button" class="btn btn-ghost btn-sm" id="paidouts-filter-close-btn">Esc</button>
+    </div>
+    <div class="adv-filter-grid">
+      <label class="adv-field">
+        <span>From Date</span>
+        <input type="date" id="paidouts-date-from" />
+      </label>
+      <label class="adv-field">
+        <span>To Date</span>
+        <input type="date" id="paidouts-date-to" />
+      </label>
+      <label class="adv-field">
+        <span>Cashier</span>
+        <input type="search" id="paidouts-cashier-filter" placeholder="e.g. Ama Mensah" />
+      </label>
+      <label class="adv-field">
+        <span>Reference / Shift</span>
+        <input type="search" id="paidouts-ref-filter" placeholder="e.g. WC Refund" />
+      </label>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn-ghost" id="paidouts-clear-filters">Clear Filters</button>
+      <button type="button" class="btn btn-primary" id="paidouts-apply-filters">Apply Filters</button>
+    </div>
+  </dialog>
+
   <!-- CASH TENDER MODAL -->
   <dialog id="tender-dialog" aria-labelledby="tender-title">
     <div class="dialog-head">
@@ -744,7 +825,64 @@
     </label>
     <div class="dialog-actions">
       <button type="button" class="btn btn-ghost" id="shift-dialog-cancel">Cancel</button>
-      <button type="button" class="btn btn-primary" id="shift-dialog-confirm">Open Shift</button>
+      <button type="button" class="btn btn-primary" id="shift-dialog-confirm">Confirm Open Shift</button>
+    </div>
+  </dialog>
+
+  <!-- RESUME SHIFT CONFIRMATION MODAL -->
+  <dialog id="resume-shift-dialog" aria-labelledby="resume-shift-title">
+    <h1 id="resume-shift-title">Resume Open Shift</h1>
+    <p class="muted" id="resume-shift-desc">Confirm resuming your open shift on this terminal.</p>
+    <div id="resume-override-fields" class="form-grid" hidden>
+      <label class="field-label">Supervisor ID
+        <input type="text" id="resume-sup-id" placeholder="e.g. supervisor-1" autocomplete="off" />
+      </label>
+      <label class="field-label">Supervisor PIN
+        <input type="password" inputmode="numeric" id="resume-sup-pin" placeholder="Enter Supervisor PIN" autocomplete="off" />
+      </label>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn-ghost" id="resume-dialog-cancel">Cancel</button>
+      <button type="button" class="btn btn-primary" id="resume-dialog-confirm">Confirm Resume</button>
+    </div>
+  </dialog>
+
+  <!-- CASH PAID OUT CONFIRMATION MODAL -->
+  <dialog id="paidout-dialog" aria-labelledby="paidout-dialog-title">
+    <h1 id="paidout-dialog-title">Record Cash Paid Out</h1>
+    <p class="muted">Confirm cash removed from the drawer for an approved refund or expense.</p>
+    <div class="form-grid">
+      <label class="field-label">Amount (GHS)
+        <input type="number" step="0.01" min="0.01" id="paidout-amount-input" placeholder="0.00" autofocus />
+      </label>
+      <label class="field-label">Reference / Reason
+        <input type="text" id="paidout-ref-input" placeholder="e.g. WC Refund #1042" />
+      </label>
+      <div id="paidout-sup-fields" class="form-grid" hidden>
+        <label class="field-label">Supervisor ID (Required)
+          <input type="text" id="paidout-sup-id" placeholder="e.g. supervisor-1" autocomplete="off" />
+        </label>
+        <label class="field-label">Supervisor PIN
+          <input type="password" inputmode="numeric" id="paidout-sup-pin" placeholder="Enter Supervisor PIN" autocomplete="off" />
+        </label>
+      </div>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn-ghost" id="paidout-dialog-cancel">Cancel</button>
+      <button type="button" class="btn btn-primary" id="paidout-dialog-confirm">Confirm Cash Paid Out</button>
+    </div>
+  </dialog>
+
+  <!-- CLOSE SHIFT CONFIRMATION MODAL -->
+  <dialog id="close-shift-dialog" aria-labelledby="close-shift-title">
+    <h1 id="close-shift-title">Close Shift &amp; Generate Z-Report</h1>
+    <p class="muted">Count the physical cash in the drawer before closing this shift. This action cannot be undone.</p>
+    <label class="field-label">Counted Cash in Drawer (GHS)
+      <input type="number" step="0.01" min="0" id="closing-cash-input" value="0.00" autofocus />
+    </label>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn-ghost" id="close-shift-cancel">Cancel</button>
+      <button type="button" class="btn btn-danger" id="close-shift-confirm">Confirm Close Shift</button>
     </div>
   </dialog>
 

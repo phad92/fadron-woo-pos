@@ -1249,6 +1249,7 @@ for (const btn of document.querySelectorAll('.tab-btn')) {
       renderReports();
       loadSales().catch(() => {});
     }
+    if (btn.dataset.tab === 'shift') loadPaidOuts().catch(() => {});
     if (btn.dataset.tab === 'users') loadUsers();
   });
 }
@@ -1364,50 +1365,281 @@ document.getElementById('confirm-sale-btn').addEventListener('click', async () =
   }
 });
 
-// Shift controls
+// Shift controls (each action presents a confirmation modal)
 const shiftDialog = document.getElementById('shift-dialog');
+const resumeShiftDialog = document.getElementById('resume-shift-dialog');
+const paidoutDialog = document.getElementById('paidout-dialog');
+const closeShiftDialog = document.getElementById('close-shift-dialog');
+
 document.getElementById('open-shift-btn').addEventListener('click', () => shiftDialog.showModal());
-document.getElementById('resume-shift-btn').addEventListener('click', async () => {
+document.getElementById('shift-dialog-cancel').addEventListener('click', () => shiftDialog.close());
+document.getElementById('shift-dialog-confirm').addEventListener('click', async () => {
+  try {
+    const openingFloatMinor = Math.round(Number(document.getElementById('opening-float-input').value || 0) * 100);
+    await api('/api/shifts/open', { method: 'POST', body: JSON.stringify({ openingFloatMinor }) });
+    shiftDialog.close();
+    showToast('Shift opened.');
+    await refreshState();
+  } catch (err) {
+    showToast(err.message);
+  }
+});
+
+document.getElementById('resume-shift-btn').addEventListener('click', () => {
+  const needsOverride =
+    Boolean(state.recoverableShift?.requiresSupervisorOverride) &&
+    state.activeCashier?.role !== 'supervisor' &&
+    state.activeCashier?.role !== 'admin';
+  const descEl = document.getElementById('resume-shift-desc');
+  const overrideBox = document.getElementById('resume-override-fields');
+  if (descEl) {
+    descEl.textContent = state.recoverableShift?.requiresSupervisorOverride
+      ? 'This shift belongs to another cashier. Supervisor override is required to resume it.'
+      : `Confirm resuming open shift ${state.recoverableShift?.id.slice(0, 8) || ''}.`;
+  }
+  if (overrideBox) overrideBox.hidden = !needsOverride;
+  document.getElementById('resume-sup-id').value = '';
+  document.getElementById('resume-sup-pin').value = '';
+  resumeShiftDialog.showModal();
+});
+document.getElementById('resume-dialog-cancel')?.addEventListener('click', () => resumeShiftDialog.close());
+document.getElementById('resume-dialog-confirm')?.addEventListener('click', async () => {
   try {
     const payload = {};
     if (state.recoverableShift?.requiresSupervisorOverride) {
       if (state.activeCashier?.role === 'supervisor' || state.activeCashier?.role === 'admin') {
         payload.supervisorOverride = true;
       } else {
-        const supId = window.prompt('Enter Supervisor ID to override shift ownership:');
-        const supPin = supId ? window.prompt('Enter Supervisor PIN:') : null;
-        if (!supId || !supPin) return;
-        payload.supervisorId = supId.trim();
-        payload.supervisorPin = supPin.trim();
+        const supId = document.getElementById('resume-sup-id').value.trim();
+        const supPin = document.getElementById('resume-sup-pin').value.trim();
+        if (!supId || !supPin) {
+          showToast('Supervisor ID and PIN are required.');
+          return;
+        }
+        payload.supervisorId = supId;
+        payload.supervisorPin = supPin;
       }
     }
     await api('/api/shifts/resume', { method: 'POST', body: JSON.stringify(payload) });
+    resumeShiftDialog.close();
     showToast('Shift resumed.');
     await refreshState();
   } catch (err) {
     showToast(err.message);
   }
 });
-document.getElementById('shift-dialog-cancel').addEventListener('click', () => shiftDialog.close());
-document.getElementById('shift-dialog-confirm').addEventListener('click', async () => {
-  const openingFloatMinor = Math.round(Number(document.getElementById('opening-float-input').value || 0) * 100);
-  await api('/api/shifts/open', { method: 'POST', body: JSON.stringify({ openingFloatMinor }) });
-  shiftDialog.close();
-  showToast('Shift opened.');
-  await refreshState();
+
+let cachedPaidOuts = [];
+let paidOutsPage = 1;
+let paidOutsPageSize = 15;
+
+function getFilteredPaidOuts() {
+  const q = (document.getElementById('paidouts-search')?.value || '').trim().toLowerCase();
+  const from = document.getElementById('paidouts-date-from')?.value || '';
+  const to = document.getElementById('paidouts-date-to')?.value || '';
+  const cashierFilter = (document.getElementById('paidouts-cashier-filter')?.value || '').trim().toLowerCase();
+  const refFilter = (document.getElementById('paidouts-ref-filter')?.value || '').trim().toLowerCase();
+
+  const activeAdv = (from ? 1 : 0) + (to ? 1 : 0) + (cashierFilter ? 1 : 0) + (refFilter ? 1 : 0);
+  const badge = document.getElementById('paidouts-active-filter-cnt');
+  if (badge) {
+    badge.textContent = String(activeAdv);
+    badge.hidden = activeAdv === 0;
+  }
+
+  return cachedPaidOuts.filter((r) => {
+    if (from || to) {
+      const d = toLocalDateStr(r.createdAt);
+      if (from && d < from) return false;
+      if (to && d > to) return false;
+    }
+    if (cashierFilter && !r.actorName.toLowerCase().includes(cashierFilter)) return false;
+    if (refFilter && !`${r.reference} ${r.shiftId}`.toLowerCase().includes(refFilter)) return false;
+    if (q) {
+      const hay = `${r.reference} ${r.actorName} ${r.shiftId}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function renderPaidOutsTable() {
+  const tbody = document.getElementById('paidouts-tbody');
+  if (!tbody) return;
+
+  const filtered = getFilteredPaidOuts();
+
+  paidOutsPage = renderPaginationBar('paidouts', filtered.length, paidOutsPage, paidOutsPageSize, (next) => {
+    paidOutsPage = next;
+    renderPaidOutsTable();
+  });
+
+  if (filtered.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="5" class="empty-state">No matching cash paid out records.</td></tr>';
+    return;
+  }
+
+  const start = (paidOutsPage - 1) * paidOutsPageSize;
+  const pageItems = filtered.slice(start, start + paidOutsPageSize);
+
+  tbody.innerHTML = '';
+  for (const r of pageItems) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td>${new Date(r.createdAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</td>
+      <td class="mono">${r.shiftId ? r.shiftId.slice(0, 8) : '—'}</td>
+      <td class="po-actor"></td>
+      <td class="po-ref"></td>
+      <td class="mono">-${fmt(r.amountMinor)}</td>
+    `;
+    tr.querySelector('.po-actor').textContent = r.actorName;
+    tr.querySelector('.po-ref').textContent = r.reference || '—';
+    tbody.appendChild(tr);
+  }
+}
+
+async function loadPaidOuts() {
+  const { records } = await api('/api/shifts/paid-outs');
+  cachedPaidOuts = records || [];
+  renderPaidOutsTable();
+}
+
+const paidoutsFilterDialog = document.getElementById('paidouts-filter-dialog');
+document.getElementById('open-paidouts-filters-btn')?.addEventListener('click', () => {
+  paidoutsFilterDialog?.showModal();
 });
-document.getElementById('close-shift-btn').addEventListener('click', async () => {
-  const z = await api('/api/shifts/close', { method: 'POST', body: JSON.stringify({}) });
-  const card = document.getElementById('zreport-card');
-  card.hidden = false;
-  document.getElementById('zreport-body').innerHTML = `
-    <div class="summary-row"><span>Opening Float</span><span class="mono">${fmt(z.openingFloatMinor)}</span></div>
-    <div class="summary-row"><span>Cash Sales (${z.saleCount})</span><span class="mono">${fmt(z.cashSalesMinor)}</span></div>
-    <div class="summary-row"><span>Cash Paid Out</span><span class="mono">-${fmt(z.cashPaidOutMinor)}</span></div>
-    <div class="summary-row summary-total"><span>Expected Cash</span><span class="mono">${fmt(z.expectedCashMinor)}</span></div>
-  `;
-  showToast('Shift closed. Z-Report generated.');
-  await refreshState();
+document.getElementById('paidouts-filter-close-btn')?.addEventListener('click', () => {
+  paidoutsFilterDialog?.close();
+});
+document.getElementById('paidouts-apply-filters')?.addEventListener('click', () => {
+  paidOutsPage = 1;
+  renderPaidOutsTable();
+  paidoutsFilterDialog?.close();
+});
+
+for (const id of ['paidouts-search', 'paidouts-date-from', 'paidouts-date-to', 'paidouts-cashier-filter', 'paidouts-ref-filter']) {
+  document.getElementById(id)?.addEventListener('input', () => {
+    paidOutsPage = 1;
+    renderPaidOutsTable();
+  });
+  document.getElementById(id)?.addEventListener('change', () => {
+    paidOutsPage = 1;
+    renderPaidOutsTable();
+  });
+}
+document.getElementById('paidouts-clear-filters')?.addEventListener('click', () => {
+  for (const id of ['paidouts-search', 'paidouts-date-from', 'paidouts-date-to', 'paidouts-cashier-filter', 'paidouts-ref-filter']) {
+    const el = document.getElementById(id);
+    if (el) el.value = '';
+  }
+  paidOutsPage = 1;
+  renderPaidOutsTable();
+  paidoutsFilterDialog?.close();
+});
+document.getElementById('export-paidouts-csv')?.addEventListener('click', () => {
+  const rows = getFilteredPaidOuts();
+  const header = ['Date', 'ShiftId', 'CashierId', 'CashierName', 'Reference', 'AmountGHS'];
+  const csvLines = [
+    header.join(','),
+    ...rows.map((r) =>
+      [
+        `"${r.createdAt}"`,
+        `"${r.shiftId}"`,
+        `"${r.actorId}"`,
+        `"${r.actorName.replace(/"/g, '""')}"`,
+        `"${(r.reference || '').replace(/"/g, '""')}"`,
+        (r.amountMinor / 100).toFixed(2),
+      ].join(','),
+    ),
+  ];
+  const blob = new Blob([csvLines.join('\n')], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `woopos-cashouts-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+});
+document.getElementById('paidouts-page-size')?.addEventListener('change', (e) => {
+  const val = Number(e.target.value);
+  if (Number.isInteger(val) && val > 0) {
+    paidOutsPageSize = val;
+    paidOutsPage = 1;
+    renderPaidOutsTable();
+  }
+});
+document.getElementById('paidouts-prev-btn')?.addEventListener('click', () => {
+  if (paidOutsPage > 1) {
+    paidOutsPage -= 1;
+    renderPaidOutsTable();
+  }
+});
+document.getElementById('paidouts-next-btn')?.addEventListener('click', () => {
+  paidOutsPage += 1;
+  renderPaidOutsTable();
+});
+
+document.getElementById('refresh-paidouts-btn')?.addEventListener('click', () => {
+  loadPaidOuts().catch((err) => showToast(err.message));
+});
+
+document.getElementById('paid-out-btn').addEventListener('click', () => {
+  document.getElementById('paidout-amount-input').value = '';
+  document.getElementById('paidout-ref-input').value = '';
+  const supBox = document.getElementById('paidout-sup-fields');
+  const needsSup = state.activeCashier?.role !== 'supervisor' && state.activeCashier?.role !== 'admin';
+  if (supBox) supBox.hidden = !needsSup;
+  const supIdEl = document.getElementById('paidout-sup-id');
+  const supPinEl = document.getElementById('paidout-sup-pin');
+  if (supIdEl) supIdEl.value = '';
+  if (supPinEl) supPinEl.value = '';
+  paidoutDialog.showModal();
+});
+document.getElementById('paidout-dialog-cancel')?.addEventListener('click', () => paidoutDialog.close());
+document.getElementById('paidout-dialog-confirm')?.addEventListener('click', async () => {
+  try {
+    const amountMinor = Math.round(Number(document.getElementById('paidout-amount-input').value || 0) * 100);
+    const reference = document.getElementById('paidout-ref-input').value.trim();
+    const payload = { amountMinor, reference };
+    if (state.activeCashier?.role !== 'supervisor' && state.activeCashier?.role !== 'admin') {
+      payload.supervisorId = document.getElementById('paidout-sup-id')?.value.trim() || '';
+      payload.supervisorPin = document.getElementById('paidout-sup-pin')?.value.trim() || '';
+    }
+    await api('/api/shifts/paid-out', { method: 'POST', body: JSON.stringify(payload) });
+    paidoutDialog.close();
+    showToast(`Recorded cash paid out: ${fmt(amountMinor)}`);
+    await loadPaidOuts();
+    await refreshState();
+  } catch (err) {
+    showToast(err.message);
+  }
+});
+
+document.getElementById('close-shift-btn').addEventListener('click', () => {
+  document.getElementById('closing-cash-input').value = '0.00';
+  closeShiftDialog.showModal();
+});
+document.getElementById('close-shift-cancel')?.addEventListener('click', () => closeShiftDialog.close());
+document.getElementById('close-shift-confirm')?.addEventListener('click', async () => {
+  try {
+    const closingCashMinor = Math.round(Number(document.getElementById('closing-cash-input').value || 0) * 100);
+    const z = await api('/api/shifts/close', { method: 'POST', body: JSON.stringify({ closingCashMinor }) });
+    closeShiftDialog.close();
+    const card = document.getElementById('zreport-card');
+    card.hidden = false;
+    document.getElementById('zreport-body').innerHTML = `
+      <div class="summary-row"><span>Opening Float</span><span class="mono">${fmt(z.openingFloatMinor)}</span></div>
+      <div class="summary-row"><span>Cash Sales (${z.saleCount})</span><span class="mono">${fmt(z.cashSalesMinor)}</span></div>
+      <div class="summary-row"><span>Cash Paid Out</span><span class="mono">-${fmt(z.cashPaidOutMinor)}</span></div>
+      <div class="summary-row"><span>Expected Cash</span><span class="mono">${fmt(z.expectedCashMinor)}</span></div>
+      <div class="summary-row"><span>Counted Cash</span><span class="mono">${fmt(z.closingCashMinor)}</span></div>
+      <div class="summary-row summary-total"><span>Variance</span><span class="mono">${fmt(z.varianceMinor)}</span></div>
+    `;
+    showToast('Shift closed. Z-Report generated.');
+    await refreshState();
+  } catch (err) {
+    showToast(err.message);
+  }
 });
 
 // Hardware & Sync

@@ -112,24 +112,68 @@ export class PosController {
     return shiftId;
   }
 
-  recordCashPaidOut(shiftId: string, actorId: string, amountMinor: number, reference: string): void {
+  recordCashPaidOut(
+    shiftId: string,
+    actorId: string,
+    amountMinor: number,
+    reference: string,
+    supervisorId?: string,
+  ): { availableCashMinor: number } {
     if (!Number.isInteger(amountMinor) || amountMinor <= 0) {
       throw new RangeError('Cash paid out amount must be a positive integer in minor units');
     }
 
-    const res = this.db
-      .prepare(
-        `UPDATE local_shifts
-         SET cash_paid_out_minor = cash_paid_out_minor + ?
-         WHERE id = ? AND closed_at IS NULL`,
-      )
-      .run(amountMinor, shiftId);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const shift = this.db
+        .prepare('SELECT opening_float_minor, cash_paid_out_minor, closed_at FROM local_shifts WHERE id = ?')
+        .get(shiftId) as
+        | { opening_float_minor: number; cash_paid_out_minor: number; closed_at: string | null }
+        | undefined;
 
-    if (res.changes !== 1) {
-      throw new Error(`Cannot record cash paid out: open shift ${shiftId} not found`);
+      if (!shift || shift.closed_at !== null) {
+        throw new Error(`Cannot record cash paid out: open shift ${shiftId} not found`);
+      }
+
+      const salesAgg = this.db
+        .prepare(
+          `SELECT COALESCE(SUM(p.amount_minor), 0) AS total_cash
+           FROM local_sales s
+           JOIN local_payments p ON p.sale_id = s.id
+           WHERE s.shift_id = ? AND s.status = 'COMPLETED' AND p.method = 'CASH'`,
+        )
+        .get(shiftId) as { total_cash: number };
+
+      const availableCashMinor =
+        Number(shift.opening_float_minor) + Number(salesAgg.total_cash) - Number(shift.cash_paid_out_minor);
+
+      if (amountMinor > availableCashMinor) {
+        throw new RangeError(
+          `Insufficient drawer cash: available GHS ${(availableCashMinor / 100).toFixed(2)}, requested GHS ${(amountMinor / 100).toFixed(2)}`,
+        );
+      }
+
+      this.db
+        .prepare(
+          `UPDATE local_shifts
+           SET cash_paid_out_minor = cash_paid_out_minor + ?
+           WHERE id = ? AND closed_at IS NULL`,
+        )
+        .run(amountMinor, shiftId);
+
+      this.repo.appendAuditLog(actorId, 'CASH_PAID_OUT', {
+        shiftId,
+        amountMinor,
+        reference,
+        ...(supervisorId ? { supervisorId } : {}),
+      });
+
+      this.db.exec('COMMIT');
+      return { availableCashMinor: availableCashMinor - amountMinor };
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
     }
-
-    this.repo.appendAuditLog(actorId, 'CASH_PAID_OUT', { shiftId, amountMinor, reference });
   }
 
   closeShift(shiftId: string, cashierId: string, closingCashMinor: number): ShiftZReport {

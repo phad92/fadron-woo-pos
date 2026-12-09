@@ -723,6 +723,97 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
         return;
       }
 
+      if (req.method === 'GET' && pathname === '/api/shifts/paid-outs') {
+        if (!requireCashier(req, res)) return;
+        const rows = opts.db
+          .prepare(
+            `SELECT a.id, a.actor_id, a.payload, a.created_at, c.name AS actor_name
+             FROM local_audit_logs a
+             LEFT JOIN cached_cashiers c ON c.id = a.actor_id
+             WHERE a.action = 'CASH_PAID_OUT'
+             ORDER BY a.created_at DESC
+             LIMIT 1000`,
+          )
+          .all() as Array<Record<string, unknown>>;
+
+        const records = rows.map((r) => {
+          let parsed: { shiftId?: string; amountMinor?: number; reference?: string } = {};
+          try {
+            parsed = r.payload ? (JSON.parse(String(r.payload)) as typeof parsed) : {};
+          } catch {
+            parsed = {};
+          }
+          return {
+            id: String(r.id),
+            actorId: String(r.actor_id),
+            actorName: r.actor_name ? String(r.actor_name) : String(r.actor_id),
+            shiftId: String(parsed.shiftId ?? ''),
+            amountMinor: Number(parsed.amountMinor ?? 0),
+            reference: String(parsed.reference ?? ''),
+            createdAt: String(r.created_at),
+          };
+        });
+        sendJson(res, 200, { records });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/shifts/paid-out') {
+        const auth = requireCashier(req, res);
+        if (!auth) return;
+        const shiftState = inspectTerminalShiftState();
+        if (shiftState.integrityError) {
+          sendJson(res, 409, { error: 'Multiple open shifts detected for terminal. Supervisor reconciliation required.' });
+          return;
+        }
+        if (!activeShiftId || !shiftState.openShift || shiftState.openShift.id !== activeShiftId) {
+          sendJson(res, 400, { error: 'No active shift.' });
+          return;
+        }
+        const body = await readJson(req);
+
+        // Require supervisor/admin authorization for cash paid out.
+        let supervisorId: string | undefined;
+        if (auth.cashier.role === 'supervisor' || auth.cashier.role === 'admin') {
+          supervisorId = auth.cashier.id;
+        } else if (opts.authService && body.supervisorId && body.supervisorPin) {
+          const supCheck = opts.authService.authenticateOffline(
+            String(body.supervisorId),
+            String(body.supervisorPin),
+            true,
+          );
+          if (
+            supCheck.ok &&
+            supCheck.cashier &&
+            (supCheck.cashier.role === 'supervisor' || supCheck.cashier.role === 'admin')
+          ) {
+            supervisorId = supCheck.cashier.id;
+          }
+        }
+        if (!supervisorId) {
+          opts.repo.appendAuditLog(auth.cashier.id, 'AUTHORIZATION_DENIED', {
+            action: 'POST /api/shifts/paid-out',
+            shiftId: activeShiftId,
+          });
+          sendJson(res, 403, { error: 'Supervisor approval (ID & PIN) is required for cash paid out.' });
+          return;
+        }
+
+        const amountMinor = Math.round(Number(body.amountMinor ?? 0));
+        const reference = typeof body.reference === 'string' ? body.reference.trim() : '';
+        if (!reference) {
+          throw new RangeError('Reference / reason is required for cash paid out.');
+        }
+        const result = opts.controller.recordCashPaidOut(
+          activeShiftId,
+          auth.cashier.id,
+          amountMinor,
+          reference,
+          supervisorId,
+        );
+        sendJson(res, 200, { ok: true, ...result });
+        return;
+      }
+
       if (req.method === 'POST' && pathname === '/api/shifts/close') {
         const auth = requireCashier(req, res);
         if (!auth) return;
