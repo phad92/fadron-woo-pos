@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
 const SCHEMA_SQL = `
@@ -193,22 +194,38 @@ export function openPosDatabase(dbPath: string): DatabaseSync {
     db.exec("ALTER TABLE cached_cashiers ADD COLUMN phone TEXT NOT NULL DEFAULT '';");
   }
 
-  // Close any legacy duplicate open shifts per terminal before creating the partial unique index.
-  db.exec(`
-    UPDATE local_shifts
-    SET closed_at = COALESCE(closed_at, opened_at)
-    WHERE closed_at IS NULL
-      AND id NOT IN (
-        SELECT id FROM (
-          SELECT id, ROW_NUMBER() OVER (PARTITION BY terminal_id ORDER BY opened_at DESC) AS rn
-          FROM local_shifts
-          WHERE closed_at IS NULL
-        ) WHERE rn = 1
+  // Detect duplicate open shifts without silently closing them; preserve originals and audit.
+  const duplicateTerminals = db
+    .prepare(
+      `SELECT terminal_id
+       FROM local_shifts
+       WHERE closed_at IS NULL
+       GROUP BY terminal_id
+       HAVING COUNT(*) > 1`,
+    )
+    .all() as Array<{ terminal_id: string }>;
+
+  if (duplicateTerminals.length === 0) {
+    db.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_one_open_shift_per_terminal
+        ON local_shifts (terminal_id)
+        WHERE closed_at IS NULL;
+    `);
+  } else {
+    for (const row of duplicateTerminals) {
+      const shiftRows = db
+        .prepare('SELECT id FROM local_shifts WHERE terminal_id = ? AND closed_at IS NULL ORDER BY opened_at ASC')
+        .all(row.terminal_id) as Array<{ id: string }>;
+      db.prepare(
+        `INSERT INTO local_audit_logs (id, actor_id, action, payload, created_at)
+         VALUES (?, 'system', 'MIGRATION_DUPLICATE_OPEN_SHIFTS', ?, ?)`,
+      ).run(
+        crypto.randomUUID(),
+        JSON.stringify({ terminalId: row.terminal_id, shiftIds: shiftRows.map((s) => s.id) }),
+        new Date().toISOString(),
       );
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_one_open_shift_per_terminal
-      ON local_shifts (terminal_id)
-      WHERE closed_at IS NULL;
-  `);
+    }
+  }
 
   return db;
 }

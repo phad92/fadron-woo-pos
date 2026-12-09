@@ -149,6 +149,7 @@
           <p class="muted" id="shift-details">No open shift. Open a shift with your starting float to begin selling.</p>
           <div class="card-actions">
             <button type="button" class="btn btn-primary" id="open-shift-btn">Open Shift</button>
+            <button type="button" class="btn btn-primary" id="resume-shift-btn" hidden>Resume Shift</button>
             <button type="button" class="btn btn-ghost" id="paid-out-btn" disabled>Cash Paid Out</button>
             <button type="button" class="btn btn-danger" id="close-shift-btn" disabled>Close Shift (Z-Report)</button>
           </div>
@@ -316,11 +317,11 @@
       <h1 id="auth-title">Terminal Locked</h1>
       <span class="badge badge-gold">Idle Lock</span>
     </div>
-    <p class="muted" style="margin-block-start: 0;">Enter PIN to resume your session, or sign out to switch cashiers.</p>
+    <p class="muted auth-subtitle">Enter PIN to resume your session, or sign out to switch cashiers.</p>
     <label class="field-label">Cashier
       <select id="auth-cashier-select"></select>
     </label>
-    <label class="field-label" style="margin-block-start: 0.65rem;">PIN
+    <label class="field-label auth-pin-field">PIN
       <input type="password" inputmode="numeric" id="auth-pin-input" placeholder="Enter PIN" autocomplete="off" autofocus />
     </label>
     <div class="auth-error" id="auth-error" aria-live="assertive"></div>

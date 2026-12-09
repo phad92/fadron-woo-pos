@@ -237,6 +237,8 @@ async function refreshState() {
   state.products = data.products;
   state.pricesIncludeTax = data.pricesIncludeTax;
   state.activeShiftId = data.activeShiftId;
+  state.recoverableShift = data.recoverableShift || null;
+  state.shiftIntegrityError = Boolean(data.shiftIntegrityError);
   state.activeCashier = data.activeCashier || null;
   state.authRequired = Boolean(data.authRequired);
   state.cashiers = data.cashiers || [];
@@ -245,15 +247,26 @@ async function refreshState() {
     ? `${state.activeCashier.name} (${state.activeCashier.role})`
     : 'Cashier: Locked';
   document.getElementById('outbox-pill').textContent = `Outbox: ${data.pendingOutbox} pending`;
-  document.getElementById('shift-pill').textContent = data.activeShiftId
-    ? `Shift: Open`
-    : 'Shift: Closed';
-  document.getElementById('open-shift-btn').disabled = Boolean(data.activeShiftId);
+  document.getElementById('shift-pill').textContent = state.shiftIntegrityError
+    ? 'Shift: Integrity Error'
+    : data.activeShiftId
+      ? 'Shift: Open'
+      : data.recoverableShift
+        ? 'Shift: Pending Resume'
+        : 'Shift: Closed';
+  document.getElementById('open-shift-btn').disabled =
+    Boolean(data.activeShiftId) || Boolean(data.recoverableShift) || state.shiftIntegrityError;
+  const resumeBtn = document.getElementById('resume-shift-btn');
+  resumeBtn.hidden = !data.recoverableShift || Boolean(data.activeShiftId) || state.shiftIntegrityError;
   document.getElementById('paid-out-btn').disabled = !data.activeShiftId;
   document.getElementById('close-shift-btn').disabled = !data.activeShiftId;
-  document.getElementById('shift-details').textContent = data.activeShiftId
-    ? `Shift ${data.activeShiftId.slice(0, 8)} is currently open.`
-    : 'No open shift. Open a shift with your starting float to begin selling.';
+  document.getElementById('shift-details').textContent = state.shiftIntegrityError
+    ? 'Multiple open shifts detected for this terminal. Supervisor reconciliation required.'
+    : data.activeShiftId
+      ? `Shift ${data.activeShiftId.slice(0, 8)} is currently open.`
+      : data.recoverableShift
+        ? `Previous shift ${data.recoverableShift.id.slice(0, 8)} is still open (${data.recoverableShift.requiresSupervisorOverride ? 'requires supervisor override' : 'ready to resume'}).`
+        : 'No open shift. Open a shift with your starting float to begin selling.';
 
   renderProducts(document.getElementById('product-search').value);
   renderCart();
@@ -558,6 +571,27 @@ document.getElementById('confirm-sale-btn').addEventListener('click', async () =
 // Shift controls
 const shiftDialog = document.getElementById('shift-dialog');
 document.getElementById('open-shift-btn').addEventListener('click', () => shiftDialog.showModal());
+document.getElementById('resume-shift-btn').addEventListener('click', async () => {
+  try {
+    const payload = {};
+    if (state.recoverableShift?.requiresSupervisorOverride) {
+      if (state.activeCashier?.role === 'supervisor' || state.activeCashier?.role === 'admin') {
+        payload.supervisorOverride = true;
+      } else {
+        const supId = window.prompt('Enter Supervisor ID to override shift ownership:');
+        const supPin = supId ? window.prompt('Enter Supervisor PIN:') : null;
+        if (!supId || !supPin) return;
+        payload.supervisorId = supId.trim();
+        payload.supervisorPin = supPin.trim();
+      }
+    }
+    await api('/api/shifts/resume', { method: 'POST', body: JSON.stringify(payload) });
+    showToast('Shift resumed.');
+    await refreshState();
+  } catch (err) {
+    showToast(err.message);
+  }
+});
 document.getElementById('shift-dialog-cancel').addEventListener('click', () => shiftDialog.close());
 document.getElementById('shift-dialog-confirm').addEventListener('click', async () => {
   const openingFloatMinor = Math.round(Number(document.getElementById('opening-float-input').value || 0) * 100);
@@ -640,10 +674,17 @@ async function performPinLogin(cashierId, pin, errorEl, pinInput) {
   errorEl.textContent = '';
   const res = await fetch('/api/auth/login', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(state.csrfToken ? { 'X-CSRF-Token': state.csrfToken } : {}),
+    },
     body: JSON.stringify({ cashierId, pin }),
   });
   const data = await res.json();
+  if (data && typeof data.csrfToken === 'string') {
+    state.csrfToken = data.csrfToken;
+  }
   if (!res.ok || !data.ok) {
     if (data.reason === 'LOCKED_OUT') {
       errorEl.textContent = `Account locked until ${new Date(data.lockedUntil).toLocaleTimeString()}`;

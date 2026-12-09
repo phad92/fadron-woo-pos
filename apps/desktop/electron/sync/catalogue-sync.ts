@@ -52,7 +52,11 @@ export class CatalogueSyncService {
         if (!boot.hasMore) {
           break;
         }
-        page = boot.nextPage ?? page + 1;
+        const nextPage = boot.nextPage ?? page + 1;
+        if (nextPage <= page) {
+          throw new Error(`Invalid bootstrap pagination cursor: nextPage (${nextPage}) <= current page (${page})`);
+        }
+        page = nextPage;
       }
 
       this.repo.setSyncCursor(PRODUCTS_CURSOR_STREAM, nextCursor, serverTime);
@@ -80,7 +84,11 @@ export class CatalogueSyncService {
       if (!changes.hasMore) {
         break;
       }
-      page = changes.nextPage ?? page + 1;
+      const nextPage = changes.nextPage ?? page + 1;
+      if (nextPage <= page) {
+        throw new Error(`Invalid incremental pagination cursor: nextPage (${nextPage}) <= current page (${page})`);
+      }
+      page = nextPage;
     }
 
     this.repo.setSyncCursor(PRODUCTS_CURSOR_STREAM, nextCursor, nowIso);

@@ -463,3 +463,11 @@ dialog h1 { margin: 0; font-size: 1.15rem; }
   .side-nav { flex-direction: row; flex-wrap: wrap; }
   .register-grid { grid-template-columns: 1fr; }
 }
+
+.auth-subtitle {
+  margin-block-start: 0;
+}
+
+.auth-pin-field {
+  margin-block-start: 0.65rem;
+}
