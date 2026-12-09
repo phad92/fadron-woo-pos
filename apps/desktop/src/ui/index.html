@@ -259,7 +259,7 @@
           </div>
 
           <button type="button" class="btn btn-primary btn-charge" id="charge-btn" disabled>
-            Charge Cash · GHS 0.00
+            Charge · GHS 0.00
           </button>
         </aside>
       </div>
@@ -782,38 +782,60 @@
     </div>
   </dialog>
 
-  <!-- CASH TENDER MODAL -->
+  <!-- PAYMENT TENDER MODAL (CASH & MOBILE MONEY) -->
   <dialog id="tender-dialog" aria-labelledby="tender-title">
     <div class="dialog-head">
-      <h1 id="tender-title">Cash Tender</h1>
+      <h1 id="tender-title">Checkout Payment</h1>
       <button type="button" class="btn btn-ghost btn-sm" id="tender-cancel-btn">Esc</button>
     </div>
     <div class="tender-total-box">
       <span>Amount Due</span>
       <strong class="mono" id="tender-due">GHS 0.00</strong>
     </div>
-    <div class="quick-cash" id="quick-cash"></div>
-    <label class="field-label">Cash Received (GHS)
-      <input type="number" step="0.01" min="0" id="tender-received" autofocus />
-    </label>
-    <div class="tender-keypad" id="tender-keypad">
-      <button type="button" class="btn btn-ghost keypad-btn" data-key="7">7</button>
-      <button type="button" class="btn btn-ghost keypad-btn" data-key="8">8</button>
-      <button type="button" class="btn btn-ghost keypad-btn" data-key="9">9</button>
-      <button type="button" class="btn btn-ghost keypad-btn" data-key="4">4</button>
-      <button type="button" class="btn btn-ghost keypad-btn" data-key="5">5</button>
-      <button type="button" class="btn btn-ghost keypad-btn" data-key="6">6</button>
-      <button type="button" class="btn btn-ghost keypad-btn" data-key="1">1</button>
-      <button type="button" class="btn btn-ghost keypad-btn" data-key="2">2</button>
-      <button type="button" class="btn btn-ghost keypad-btn" data-key="3">3</button>
-      <button type="button" class="btn btn-ghost keypad-btn" data-key="0">0</button>
-      <button type="button" class="btn btn-ghost keypad-btn" data-key=".">.</button>
-      <button type="button" class="btn btn-ghost keypad-btn" data-key="BACK">⌫</button>
-      <button type="button" class="btn btn-ghost keypad-btn keypad-clear" data-key="CLEAR">Clear</button>
+    <div class="segmented" style="margin-bottom:12px;">
+      <button type="button" class="seg-btn is-active" id="pay-method-cash" data-pay-method="CASH">Cash</button>
+      <button type="button" class="seg-btn" id="pay-method-momo" data-pay-method="MOMO">Mobile Money</button>
     </div>
-    <div class="tender-change-box">
-      <span>Change Due</span>
-      <strong class="mono" id="tender-change">GHS 0.00</strong>
+    <div id="cash-tender-section">
+      <div class="quick-cash" id="quick-cash"></div>
+      <label class="field-label">Cash Received (GHS)
+        <input type="number" step="0.01" min="0" id="tender-received" autofocus />
+      </label>
+      <div class="tender-keypad" id="tender-keypad">
+        <button type="button" class="btn btn-ghost keypad-btn" data-key="7">7</button>
+        <button type="button" class="btn btn-ghost keypad-btn" data-key="8">8</button>
+        <button type="button" class="btn btn-ghost keypad-btn" data-key="9">9</button>
+        <button type="button" class="btn btn-ghost keypad-btn" data-key="4">4</button>
+        <button type="button" class="btn btn-ghost keypad-btn" data-key="5">5</button>
+        <button type="button" class="btn btn-ghost keypad-btn" data-key="6">6</button>
+        <button type="button" class="btn btn-ghost keypad-btn" data-key="1">1</button>
+        <button type="button" class="btn btn-ghost keypad-btn" data-key="2">2</button>
+        <button type="button" class="btn btn-ghost keypad-btn" data-key="3">3</button>
+        <button type="button" class="btn btn-ghost keypad-btn" data-key="0">0</button>
+        <button type="button" class="btn btn-ghost keypad-btn" data-key=".">.</button>
+        <button type="button" class="btn btn-ghost keypad-btn" data-key="BACK">⌫</button>
+        <button type="button" class="btn btn-ghost keypad-btn keypad-clear" data-key="CLEAR">Clear</button>
+      </div>
+      <div class="tender-change-box">
+        <span>Change Due</span>
+        <strong class="mono" id="tender-change">GHS 0.00</strong>
+      </div>
+    </div>
+    <div id="momo-tender-section" style="display:none;">
+      <label class="field-label">Mobile Money Network
+        <select id="momo-provider">
+          <option value="MTN MoMo">MTN MoMo</option>
+          <option value="Telecel Cash">Telecel Cash</option>
+          <option value="AT Money">AT Money</option>
+        </select>
+      </label>
+      <label class="field-label">Transaction Reference / ID
+        <input type="text" id="momo-reference" placeholder="e.g. MOMO-948271625" />
+      </label>
+      <label class="checkbox-row" style="display:flex;align-items:center;gap:8px;margin:10px 0 14px;cursor:pointer;">
+        <input type="checkbox" id="momo-confirmed" />
+        <span>Payment confirmed on merchant phone</span>
+      </label>
     </div>
     <div class="dialog-actions">
       <button type="button" class="btn btn-primary btn-charge" id="confirm-sale-btn">Complete Sale &amp; Print</button>

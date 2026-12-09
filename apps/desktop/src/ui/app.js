@@ -294,7 +294,7 @@ function renderCart() {
   document.getElementById('sum-total').textContent = fmt(total);
 
   const chargeBtn = document.getElementById('charge-btn');
-  chargeBtn.textContent = `Charge Cash · ${fmt(total)}`;
+  chargeBtn.textContent = `Charge · ${fmt(total)}`;
   chargeBtn.disabled = state.cart.length === 0 || !state.activeShiftId;
   chargeBtn.dataset.totalMinor = String(total);
 }
@@ -1222,8 +1222,21 @@ function showReceiptModal(data, isReprint = false) {
   lines.push(padReceipt('VAT (15%)', fmt(s.vatMinor), width));
   lines.push(div);
   lines.push(padReceipt('TOTAL', fmt(s.totalMinor), width));
-  lines.push(padReceipt('Cash Received', fmt(data.receivedMinor), width));
-  lines.push(padReceipt('Change', fmt(data.changeMinor), width));
+  if (data.paymentMethod === 'MOMO') {
+    lines.push(
+      padReceipt(
+        data.paymentProvider ? `MoMo (${data.paymentProvider})` : 'Mobile Money',
+        fmt(s.totalMinor),
+        width,
+      ),
+    );
+    if (data.paymentReference) {
+      lines.push(padReceipt('MoMo Ref', data.paymentReference, width));
+    }
+  } else {
+    lines.push(padReceipt('Cash Received', fmt(data.receivedMinor), width));
+    lines.push(padReceipt('Change', fmt(data.changeMinor), width));
+  }
   lines.push(div);
   lines.push(s.fiscalSdcId ? `GRA SDC ID: ${s.fiscalSdcId}` : 'GRA E-VAT: PENDING OFFLINE QUEUE');
 
@@ -1295,22 +1308,52 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-// Cash Tender Dialog
+// Payment Tender Dialog (Cash & Mobile Money)
 const tenderDialog = document.getElementById('tender-dialog');
 const tenderReceived = document.getElementById('tender-received');
+const momoReference = document.getElementById('momo-reference');
+const momoProvider = document.getElementById('momo-provider');
+const momoConfirmed = document.getElementById('momo-confirmed');
+let activePayMethod = 'CASH';
+
+function setPayMethod(method) {
+  activePayMethod = method === 'MOMO' ? 'MOMO' : 'CASH';
+  document.getElementById('pay-method-cash').classList.toggle('is-active', activePayMethod === 'CASH');
+  document.getElementById('pay-method-momo').classList.toggle('is-active', activePayMethod === 'MOMO');
+  document.getElementById('cash-tender-section').style.display = activePayMethod === 'CASH' ? '' : 'none';
+  document.getElementById('momo-tender-section').style.display = activePayMethod === 'MOMO' ? '' : 'none';
+  updateChangeDisplay();
+}
+
+document.getElementById('pay-method-cash').addEventListener('click', () => setPayMethod('CASH'));
+document.getElementById('pay-method-momo').addEventListener('click', () => {
+  setPayMethod('MOMO');
+  momoReference.focus();
+});
 
 function updateChangeDisplay() {
   const dueMinor = Number(document.getElementById('charge-btn').dataset.totalMinor || 0);
+  if (activePayMethod === 'MOMO') {
+    const validRef = momoReference.value.trim().length > 0;
+    document.getElementById('confirm-sale-btn').disabled = !(validRef && momoConfirmed.checked);
+    return;
+  }
   const recMinor = Math.round(Number(tenderReceived.value || 0) * 100);
   const change = Math.max(0, recMinor - dueMinor);
   document.getElementById('tender-change').textContent = fmt(change);
   document.getElementById('confirm-sale-btn').disabled = recMinor < dueMinor;
 }
 
+momoReference.addEventListener('input', updateChangeDisplay);
+momoConfirmed.addEventListener('change', updateChangeDisplay);
+
 document.getElementById('charge-btn').addEventListener('click', () => {
   const dueMinor = Number(document.getElementById('charge-btn').dataset.totalMinor || 0);
   document.getElementById('tender-due').textContent = fmt(dueMinor);
   tenderReceived.value = (dueMinor / 100).toFixed(2);
+  momoReference.value = '';
+  momoConfirmed.checked = false;
+  setPayMethod('CASH');
   const quick = document.getElementById('quick-cash');
   quick.innerHTML = '';
   for (const val of [dueMinor, 1000, 2000, 5000, 10000, 20000]) {
@@ -1351,12 +1394,22 @@ document.getElementById('confirm-sale-btn').addEventListener('click', async () =
   const btn = document.getElementById('confirm-sale-btn');
   btn.disabled = true;
   try {
-    const receivedMinor = Math.round(Number(tenderReceived.value || 0) * 100);
+    const receivedMinor = activePayMethod === 'MOMO' ? 0 : Math.round(Number(tenderReceived.value || 0) * 100);
     const buyerName = document.getElementById('buyer-name').value.trim() || undefined;
     const buyerTin = document.getElementById('buyer-tin').value.trim() || undefined;
+    const payload = {
+      items: state.cart,
+      receivedMinor,
+      buyerName,
+      buyerTin,
+      paymentMethod: activePayMethod,
+      ...(activePayMethod === 'MOMO'
+        ? { paymentProvider: momoProvider.value, paymentReference: momoReference.value.trim() }
+        : {}),
+    };
     const res = await api('/api/sales', {
       method: 'POST',
-      body: JSON.stringify({ items: state.cart, receivedMinor, buyerName, buyerTin }),
+      body: JSON.stringify(payload),
     });
     tenderDialog.close();
     state.cart = [];
@@ -1366,7 +1419,8 @@ document.getElementById('confirm-sale-btn').addEventListener('click', async () =
       res.printStatus === 'FAILED'
         ? `PRINT FAILED (${res.printError || 'check printer'}) — use Reprint`
         : res.sale.fiscalStatus;
-    showToast(`Sale ${res.sale.receiptNumber} saved! Change: ${fmt(res.changeMinor)} (${statusNote})`);
+    const payNote = res.paymentMethod === 'MOMO' ? `MoMo Ref: ${res.paymentReference}` : `Change: ${fmt(res.changeMinor)}`;
+    showToast(`Sale ${res.sale.receiptNumber} saved! ${payNote} (${statusNote})`);
     await refreshState();
     await openReceiptPreview(res.sale.id, false);
   } catch (err) {

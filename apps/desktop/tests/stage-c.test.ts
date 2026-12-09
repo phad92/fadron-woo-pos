@@ -900,4 +900,175 @@ describe('Stage C Offline Financial Integrity Tests (P1-01, P1-03..P1-06, P1-09)
       await new Promise<void>((resolve) => wpMock.close(() => resolve()));
     }
   });
+
+  it('Workstream C: completes Mobile Money sale, prints MoMo receipt without drawer kick, and excludes MoMo from expected drawer cash', async () => {
+    const dir = makeTempDir();
+    const db = openPosDatabase(path.join(dir, 'pos.sqlite'));
+    const repo = new SqlitePosRepository(db);
+    const printer = new MemoryPrinterTransport();
+    const gra = new GraFiscalService(db, new MockGraEvatClient('accepted'));
+    const ctrl = new PosController(db, repo, gra, printer, () => DEFAULT_SETTINGS);
+    const secret = 'momo-secret';
+    const clock = new MonotonicClockGuard(repo, new InMemoryTestProtector());
+    const authService = new OfflineAuthService(db, clock, secret);
+
+    const exp = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+    repo.upsertCashiers(
+      [
+        {
+          id: 'c-1',
+          name: 'Ama Mensah',
+          surname: 'Mensah',
+          othernames: 'Ama',
+          phone: '0240000001',
+          role: 'cashier',
+          status: 'active',
+          offlineVerifier: deriveOfflinePinVerifier('1234', 's1', secret),
+          salt: 's1',
+          expiresAt: exp,
+        },
+      ],
+      new Date().toISOString(),
+    );
+    repo.upsertProducts(
+      [
+        {
+          wcProductId: 10,
+          variationId: 0,
+          sku: 'SKU-010',
+          barcode: 'BC-010',
+          name: 'Supermarket Item',
+          priceMinor: 2500,
+          taxClass: 'standard',
+          manageStock: false,
+          stockQuantity: null,
+          status: 'publish',
+          updatedAt: '2026-12-09T12:00:00Z',
+        },
+      ],
+      'v1',
+    );
+
+    let settings = { ...DEFAULT_SETTINGS };
+    const uiServer = createPosUiServer({
+      db,
+      repo,
+      controller: ctrl,
+      authService,
+      terminalSecret: secret,
+      terminalId: 'till-1',
+      uiDir: path.resolve('src/ui'),
+      getPrinterSettings: () => settings,
+      updatePrinterSettings: (next) => {
+        settings = { ...settings, ...next };
+      },
+    });
+    await new Promise<void>((resolve) => uiServer.listen(0, '127.0.0.1', () => resolve()));
+    const addr = uiServer.address();
+    assert.ok(addr && typeof addr === 'object');
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const s = await fetch(`${base}/api/state`);
+      const preCookie = s.headers.get('set-cookie')?.split(';')[0] ?? '';
+      const { csrfToken } = (await s.json()) as { csrfToken: string };
+      const loginRes = await fetch(`${base}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base, Cookie: preCookie, 'X-CSRF-Token': csrfToken },
+        body: JSON.stringify({ cashierId: 'c-1', pin: '1234' }),
+      });
+      assert.equal(loginRes.status, 200);
+      const cookie = loginRes.headers.get('set-cookie')?.split(';')[0] ?? '';
+      const authedState = (await (await fetch(`${base}/api/state`, { headers: { Cookie: cookie } })).json()) as {
+        csrfToken: string;
+      };
+      const csrf = authedState.csrfToken;
+
+      const openRes = await fetch(`${base}/api/shifts/open`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base, Cookie: cookie, 'X-CSRF-Token': csrf },
+        body: JSON.stringify({ openingFloatMinor: 10000 }),
+      });
+      assert.equal(openRes.status, 201);
+
+      // Missing MoMo reference -> 400
+      const badMomo = await fetch(`${base}/api/sales`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base, Cookie: cookie, 'X-CSRF-Token': csrf },
+        body: JSON.stringify({
+          items: [{ wcProductId: 10, variationId: 0, quantity: 1, discountMinor: 0 }],
+          paymentMethod: 'MOMO',
+          paymentProvider: 'MTN MoMo',
+        }),
+      });
+      assert.equal(badMomo.status, 400);
+
+      // Valid MoMo checkout -> 201
+      const okMomo = await fetch(`${base}/api/sales`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base, Cookie: cookie, 'X-CSRF-Token': csrf },
+        body: JSON.stringify({
+          items: [{ wcProductId: 10, variationId: 0, quantity: 1, discountMinor: 0 }],
+          paymentMethod: 'MOMO',
+          paymentProvider: 'MTN MoMo',
+          paymentReference: 'MOMO-123456',
+        }),
+      });
+      assert.equal(okMomo.status, 201);
+      const created = (await okMomo.json()) as {
+        sale: { id: string };
+        paymentMethod: string;
+        paymentProvider: string;
+        paymentReference: string;
+        changeMinor: number;
+      };
+      assert.equal(created.paymentMethod, 'MOMO');
+      assert.equal(created.paymentProvider, 'MTN MoMo');
+      assert.equal(created.paymentReference, 'MOMO-123456');
+      assert.equal(created.changeMinor, 0);
+
+      // Printed receipt shows MoMo details and does NOT kick cash drawer
+      assert.equal(printer.jobs.length, 1);
+      const printedText = printer.jobs[0].payload.toString('latin1');
+      assert.ok(printedText.includes('MoMo (MTN MoMo)'));
+      assert.ok(printedText.includes('MOMO-123456'));
+      assert.ok(!printedText.includes('\x1bp\x00'));
+
+      // Detail endpoint returns MoMo metadata
+      const detail = (await (
+        await fetch(`${base}/api/sales/${created.sale.id}`, { headers: { Cookie: cookie } })
+      ).json()) as { paymentMethod: string; paymentProvider: string; paymentReference: string };
+      assert.equal(detail.paymentMethod, 'MOMO');
+      assert.equal(detail.paymentProvider, 'MTN MoMo');
+      assert.equal(detail.paymentReference, 'MOMO-123456');
+
+      // Outbox ORDER_CREATE payload includes paymentMethod & paymentReference
+      const outboxRow = db
+        .prepare("SELECT payload FROM outbox_events WHERE event_type = 'ORDER_CREATE' AND aggregate_id = ?")
+        .get(created.sale.id) as { payload: string } | undefined;
+      assert.ok(outboxRow);
+      const outboxPayload = JSON.parse(outboxRow.payload) as {
+        paymentMethod?: string;
+        paymentProvider?: string;
+        paymentReference?: string;
+      };
+      assert.equal(outboxPayload.paymentMethod, 'MOMO');
+      assert.equal(outboxPayload.paymentProvider, 'MTN MoMo');
+      assert.equal(outboxPayload.paymentReference, 'MOMO-123456');
+
+      // Closing shift expects only openingFloatMinor (MoMo does not add drawer cash)
+      const closeRes = await fetch(`${base}/api/shifts/close`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base, Cookie: cookie, 'X-CSRF-Token': csrf },
+        body: JSON.stringify({ closingCashMinor: 10000 }),
+      });
+      assert.equal(closeRes.status, 200);
+      const z = (await closeRes.json()) as { expectedCashMinor: number; varianceMinor: number };
+      assert.equal(z.expectedCashMinor, 10000);
+      assert.equal(z.varianceMinor, 0);
+    } finally {
+      await new Promise<void>((resolve) => uiServer.close(() => resolve()));
+      db.close();
+    }
+  });
 });

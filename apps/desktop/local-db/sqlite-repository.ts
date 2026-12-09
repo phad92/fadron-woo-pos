@@ -16,6 +16,8 @@ export interface LocalPaymentInput {
   amountMinor: number;
   receivedMinor: number;
   changeMinor: number;
+  provider?: string;
+  reference?: string;
 }
 
 export interface LocalShiftRecord {
@@ -67,6 +69,9 @@ export interface OutboxOrderDraft {
   terminalId: string;
   buyerName?: string;
   buyerTin?: string;
+  paymentMethod?: 'CASH' | 'MOMO';
+  paymentProvider?: string;
+  paymentReference?: string;
   fiscalStatus: LocalSaleRecord['fiscalStatus'];
   completedAt: string;
   items: OrderLineItemPayload[];
@@ -167,8 +172,8 @@ export class SqlitePosRepository implements PosRepository {
     if (payment) {
       this.db
         .prepare(
-          `INSERT INTO local_payments (id, sale_id, method, amount_minor, received_minor, change_minor)
-           VALUES (?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO local_payments (id, sale_id, method, amount_minor, received_minor, change_minor, provider, reference)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           payment.id,
@@ -177,6 +182,8 @@ export class SqlitePosRepository implements PosRepository {
           payment.amountMinor,
           payment.receivedMinor,
           payment.changeMinor,
+          payment.provider ?? null,
+          payment.reference ?? null,
         );
     }
 

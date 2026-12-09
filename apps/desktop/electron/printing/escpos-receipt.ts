@@ -21,6 +21,9 @@ export interface ReceiptPrintOptions {
   changeMinor: number;
   buyerName?: string;
   buyerTin?: string;
+  paymentMethod?: 'CASH' | 'MOMO';
+  paymentProvider?: string;
+  paymentReference?: string;
   isReprint?: boolean;
   kickDrawer?: boolean;
 }
@@ -130,8 +133,21 @@ export function buildEscPosReceipt(settings: PrinterSettings, opts: ReceiptPrint
   lines.push(padLine('VAT (15%)', formatMinor(opts.sale.vatMinor), width));
   lines.push(divider);
   lines.push(padLine('TOTAL', formatMinor(opts.sale.totalMinor), width));
-  lines.push(padLine('Cash Received', formatMinor(opts.receivedMinor), width));
-  lines.push(padLine('Change', formatMinor(opts.changeMinor), width));
+  if (opts.paymentMethod === 'MOMO') {
+    lines.push(
+      padLine(
+        opts.paymentProvider ? `MoMo (${opts.paymentProvider})` : 'Mobile Money',
+        formatMinor(opts.sale.totalMinor),
+        width,
+      ),
+    );
+    if (opts.paymentReference) {
+      lines.push(padLine('MoMo Ref', opts.paymentReference, width));
+    }
+  } else {
+    lines.push(padLine('Cash Received', formatMinor(opts.receivedMinor), width));
+    lines.push(padLine('Change', formatMinor(opts.changeMinor), width));
+  }
   lines.push(divider);
 
   if (opts.sale.fiscalStatus === 'SIGNED' && opts.sale.fiscalSdcId) {

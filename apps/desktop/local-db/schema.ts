@@ -101,7 +101,9 @@ CREATE TABLE IF NOT EXISTS local_payments (
   method TEXT NOT NULL DEFAULT 'CASH',
   amount_minor INTEGER NOT NULL,
   received_minor INTEGER NOT NULL,
-  change_minor INTEGER NOT NULL
+  change_minor INTEGER NOT NULL,
+  provider TEXT DEFAULT NULL,
+  reference TEXT DEFAULT NULL
 );
 
 CREATE TABLE IF NOT EXISTS outbox_events (
@@ -224,6 +226,14 @@ export function openPosDatabase(dbPath: string): DatabaseSync {
   }
   if (!cashierCols.some((c) => c.name === 'phone')) {
     db.exec("ALTER TABLE cached_cashiers ADD COLUMN phone TEXT NOT NULL DEFAULT '';");
+  }
+
+  const paymentCols = db.prepare('PRAGMA table_info(local_payments)').all() as Array<{ name: string }>;
+  if (!paymentCols.some((c) => c.name === 'provider')) {
+    db.exec('ALTER TABLE local_payments ADD COLUMN provider TEXT DEFAULT NULL;');
+  }
+  if (!paymentCols.some((c) => c.name === 'reference')) {
+    db.exec('ALTER TABLE local_payments ADD COLUMN reference TEXT DEFAULT NULL;');
   }
 
   // Detect duplicate open shifts without silently closing them; preserve originals and audit.

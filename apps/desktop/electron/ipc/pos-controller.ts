@@ -44,6 +44,9 @@ export interface CompleteSaleInput {
   receivedMinor: number;
   buyerName?: string;
   buyerTin?: string;
+  paymentMethod?: 'CASH' | 'MOMO';
+  paymentProvider?: string;
+  paymentReference?: string;
   discountReason?: string;
   discountAuthorizedBy?: string;
 }
@@ -51,6 +54,9 @@ export interface CompleteSaleInput {
 export interface CompleteSaleResult {
   sale: LocalSaleRecord;
   changeMinor: number;
+  paymentMethod: 'CASH' | 'MOMO';
+  paymentProvider?: string;
+  paymentReference?: string;
   printStatus: 'PRINTED' | 'FAILED';
   printError?: string;
 }
@@ -375,13 +381,29 @@ export class PosController {
       input.pricesIncludeTax,
     );
 
-    if (!Number.isInteger(input.receivedMinor) || input.receivedMinor < basket.totalMinor) {
+    const paymentMethod: 'CASH' | 'MOMO' = input.paymentMethod === 'MOMO' ? 'MOMO' : 'CASH';
+    const paymentProvider =
+      typeof input.paymentProvider === 'string' && input.paymentProvider.trim()
+        ? input.paymentProvider.trim().slice(0, 64)
+        : paymentMethod === 'MOMO'
+          ? 'Mobile Money'
+          : undefined;
+    const paymentReference =
+      typeof input.paymentReference === 'string' && input.paymentReference.trim()
+        ? input.paymentReference.trim().slice(0, 64)
+        : undefined;
+    if (paymentMethod === 'MOMO' && !paymentReference) {
+      throw new RangeError('Mobile Money transaction reference is required.');
+    }
+
+    const effectiveReceivedMinor = paymentMethod === 'MOMO' ? basket.totalMinor : input.receivedMinor;
+    if (paymentMethod === 'CASH' && (!Number.isInteger(effectiveReceivedMinor) || effectiveReceivedMinor < basket.totalMinor)) {
       throw new Error(
-        `Insufficient cash tender: received ${input.receivedMinor}, total ${basket.totalMinor}`,
+        `Insufficient cash tender: received ${effectiveReceivedMinor}, total ${basket.totalMinor}`,
       );
     }
 
-    const changeMinor = input.receivedMinor - basket.totalMinor;
+    const changeMinor = paymentMethod === 'CASH' ? effectiveReceivedMinor - basket.totalMinor : 0;
     const saleId = crypto.randomUUID();
     const createdAt = new Date().toISOString();
 
@@ -432,16 +454,21 @@ export class PosController {
         terminalId: input.terminalId,
         buyerName: input.buyerName,
         buyerTin: input.buyerTin,
+        paymentMethod,
+        paymentProvider,
+        paymentReference,
         fiscalStatus: 'PENDING',
         completedAt: createdAt,
         items: linePayloads,
       },
       {
         id: crypto.randomUUID(),
-        method: 'CASH',
+        method: paymentMethod,
         amountMinor: basket.totalMinor,
-        receivedMinor: input.receivedMinor,
+        receivedMinor: effectiveReceivedMinor,
         changeMinor,
+        provider: paymentProvider,
+        reference: paymentReference,
       },
     );
 
@@ -471,12 +498,15 @@ export class PosController {
       const escpos = buildEscPosReceipt(settings, {
         sale: fiscalizedSale,
         items: linePayloads,
-        receivedMinor: input.receivedMinor,
+        receivedMinor: effectiveReceivedMinor,
         changeMinor,
         buyerName: input.buyerName,
         buyerTin: input.buyerTin,
+        paymentMethod,
+        paymentProvider,
+        paymentReference,
         isReprint: false,
-        kickDrawer: true,
+        kickDrawer: paymentMethod === 'CASH',
       });
       await this.printer.sendRaw(settings.printerName, escpos);
     } catch (err) {
@@ -489,7 +519,15 @@ export class PosController {
       });
     }
 
-    return { sale: fiscalizedSale, changeMinor, printStatus, printError };
+    return {
+      sale: fiscalizedSale,
+      changeMinor,
+      paymentMethod,
+      paymentProvider,
+      paymentReference,
+      printStatus,
+      printError,
+    };
   }
 
   async reprintReceipt(saleId: string, actorId: string): Promise<void> {
@@ -519,8 +557,16 @@ export class PosController {
     }));
 
     const payment = this.db
-      .prepare('SELECT received_minor, change_minor FROM local_payments WHERE sale_id = ? LIMIT 1')
-      .get(saleId) as { received_minor: number; change_minor: number } | undefined;
+      .prepare('SELECT method, received_minor, change_minor, provider, reference FROM local_payments WHERE sale_id = ? LIMIT 1')
+      .get(saleId) as
+      | {
+          method: string;
+          received_minor: number;
+          change_minor: number;
+          provider: string | null;
+          reference: string | null;
+        }
+      | undefined;
 
     const settings = this.getPrinterSettings();
     const escpos = buildEscPosReceipt(settings, {
@@ -528,6 +574,9 @@ export class PosController {
       items,
       receivedMinor: payment?.received_minor ?? sale.totalMinor,
       changeMinor: payment?.change_minor ?? 0,
+      paymentMethod: payment?.method === 'MOMO' ? 'MOMO' : 'CASH',
+      paymentProvider: payment?.provider ?? undefined,
+      paymentReference: payment?.reference ?? undefined,
       isReprint: true,
       kickDrawer: false,
     });

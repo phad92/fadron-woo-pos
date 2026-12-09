@@ -646,8 +646,16 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
           .prepare('SELECT * FROM local_sale_items WHERE sale_id = ?')
           .all(sale.id) as Array<Record<string, unknown>>;
         const payment = opts.db
-          .prepare('SELECT received_minor, change_minor FROM local_payments WHERE sale_id = ? LIMIT 1')
-          .get(sale.id) as { received_minor: number; change_minor: number } | undefined;
+          .prepare('SELECT method, received_minor, change_minor, provider, reference FROM local_payments WHERE sale_id = ? LIMIT 1')
+          .get(sale.id) as
+          | {
+              method: string;
+              received_minor: number;
+              change_minor: number;
+              provider: string | null;
+              reference: string | null;
+            }
+          | undefined;
 
         sendJson(res, 200, {
           sale,
@@ -658,6 +666,9 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
             unitPriceMinor: Number(r.unit_price_minor),
             lineTotalMinor: Number(r.line_total_minor),
           })),
+          paymentMethod: payment?.method === 'MOMO' ? 'MOMO' : 'CASH',
+          paymentProvider: payment?.provider ?? undefined,
+          paymentReference: payment?.reference ?? undefined,
           receivedMinor: payment?.received_minor ?? sale.totalMinor,
           changeMinor: payment?.change_minor ?? 0,
           printerSettings: opts.getPrinterSettings(),
@@ -709,8 +720,22 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
           }
           return { wcProductId, variationId, quantity, discountMinor };
         });
-        const receivedMinor = Number(body.receivedMinor);
-        if (!Number.isInteger(receivedMinor) || receivedMinor < 0) {
+        const paymentMethod: 'CASH' | 'MOMO' = body.paymentMethod === 'MOMO' ? 'MOMO' : 'CASH';
+        const paymentProvider =
+          typeof body.paymentProvider === 'string' && body.paymentProvider.trim()
+            ? body.paymentProvider.trim().slice(0, 64)
+            : paymentMethod === 'MOMO'
+              ? 'Mobile Money'
+              : undefined;
+        const paymentReference =
+          typeof body.paymentReference === 'string' && body.paymentReference.trim()
+            ? body.paymentReference.trim().slice(0, 64)
+            : undefined;
+        if (paymentMethod === 'MOMO' && !paymentReference) {
+          throw new RangeError('Mobile Money transaction reference is required.');
+        }
+        const receivedMinor = paymentMethod === 'MOMO' ? 0 : Number(body.receivedMinor);
+        if (paymentMethod === 'CASH' && (!Number.isInteger(receivedMinor) || receivedMinor < 0)) {
           throw new RangeError('receivedMinor must be a non-negative integer in minor units.');
         }
         const buyerName = typeof body.buyerName === 'string' && body.buyerName.trim()
@@ -761,6 +786,9 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
           receivedMinor,
           buyerName,
           buyerTin,
+          paymentMethod,
+          paymentProvider,
+          paymentReference,
           discountReason,
           discountAuthorizedBy,
         });

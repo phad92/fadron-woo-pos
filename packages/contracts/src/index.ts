@@ -79,6 +79,9 @@ export interface CreatePosOrderRequest {
   totalMinor: number;
   buyerName?: string;
   buyerTin?: string;
+  paymentMethod?: 'CASH' | 'MOMO';
+  paymentProvider?: string;
+  paymentReference?: string;
   fiscalStatus: FiscalStatus;
   fiscalSdcId?: string;
   fiscalQr?: string;
