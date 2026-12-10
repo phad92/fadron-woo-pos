@@ -417,8 +417,17 @@ export class SqlitePosRepository implements PosRepository {
       for (const p of products) {
         const key = `${p.wcProductId}:${p.variationId}`;
         const localDelta = pendingSaleDelta.get(key) ?? 0;
-        const effectiveStock =
-          p.manageStock && p.stockQuantity !== null ? Math.max(0, p.stockQuantity + localDelta) : p.stockQuantity;
+        const rawCombined = p.manageStock && p.stockQuantity !== null ? p.stockQuantity + localDelta : p.stockQuantity;
+        const effectiveStock = rawCombined !== null ? Math.max(0, rawCombined) : null;
+        if (p.manageStock && p.stockQuantity !== null && localDelta !== 0 && rawCombined !== null && rawCombined < 0) {
+          this.appendAuditLog('system', 'STOCK_RECONCILIATION_CONFLICT', {
+            wcProductId: p.wcProductId,
+            variationId: p.variationId,
+            remoteStock: p.stockQuantity,
+            localDelta,
+            clampedStock: 0,
+          });
+        }
         stmt.run(
           p.wcProductId,
           p.variationId,

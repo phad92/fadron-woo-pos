@@ -1313,6 +1313,7 @@ for (const btn of document.querySelectorAll('.tab-btn')) {
       loadSales().catch(() => {});
     }
     if (btn.dataset.tab === 'sales') loadSales();
+    if (btn.dataset.tab === 'products') loadStockMovements().catch(() => {});
     if (btn.dataset.tab === 'reports') {
       renderReports();
       loadSales().catch(() => {});
@@ -1507,9 +1508,44 @@ document.getElementById('stock-adjust-save')?.addEventListener('click', async ()
     stockAdjustDialog.close();
     showToast(`Stock updated: ${res.movement.previousQty} -> ${res.movement.newQty}`);
     await refreshState();
+    await loadStockMovements().catch(() => {});
   } catch (err) {
     showToast(err.message || 'Failed to adjust stock');
   }
+});
+
+async function loadStockMovements() {
+  const tbody = document.getElementById('stock-movements-tbody');
+  if (!tbody || !state.activeCashier || !['supervisor', 'admin'].includes(state.activeCashier.role)) return;
+  const { movements } = await api('/api/products/stock-movements');
+  if (!movements || movements.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="8" class="empty-state">No stock adjustments recorded yet.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = '';
+  for (const m of movements) {
+    const tr = document.createElement('tr');
+    const syncCls = m.syncStatus === 'SYNCED' ? 'badge-ok' : 'badge-warn';
+    const deltaSign = m.deltaQty > 0 ? `+${m.deltaQty}` : String(m.deltaQty);
+    tr.innerHTML = `
+      <td>${new Date(m.createdAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</td>
+      <td class="sm-prod"></td>
+      <td><span class="badge badge-muted">${m.movementType}</span></td>
+      <td class="mono">${deltaSign}</td>
+      <td class="mono">${m.previousQty} → ${m.newQty}</td>
+      <td class="sm-reason"></td>
+      <td class="sm-actor"></td>
+      <td><span class="badge ${syncCls}">${m.syncStatus}</span></td>
+    `;
+    tr.querySelector('.sm-prod').textContent = m.productName || `#${m.wcProductId}`;
+    tr.querySelector('.sm-reason').textContent = m.reason;
+    tr.querySelector('.sm-actor').textContent = m.actorId;
+    tbody.appendChild(tr);
+  }
+}
+
+document.getElementById('refresh-stock-movements-btn')?.addEventListener('click', () => {
+  loadStockMovements().catch((err) => showToast(err.message));
 });
 
 document.getElementById('sales-retry-quarantined-btn')?.addEventListener('click', async () => {

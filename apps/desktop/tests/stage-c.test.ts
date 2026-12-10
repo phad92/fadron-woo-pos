@@ -1456,6 +1456,39 @@ describe('Stage C Offline Financial Integrity Tests (P1-01, P1-03..P1-06, P1-09)
         .prepare('SELECT sync_status FROM local_stock_movements WHERE id = ?')
         .get(movement.id) as { sync_status: string };
       assert.equal(row.sync_status, 'SYNCED');
+
+      // Concurrent remote stock drop below pending local movements logs STOCK_RECONCILIATION_CONFLICT
+      repo.adjustStock({
+        wcProductId: 10,
+        variationId: 0,
+        movementType: 'DAMAGED',
+        deltaQty: 3,
+        reason: 'Broken',
+        actorId: 'sup-1',
+      });
+      repo.upsertProducts(
+        [
+          {
+            wcProductId: 10,
+            variationId: 0,
+            sku: 'SKU-010',
+            barcode: 'BC-010',
+            name: 'Milk Carton',
+            priceMinor: 1500,
+            taxClass: 'standard',
+            manageStock: true,
+            stockQuantity: 1,
+            status: 'publish',
+            updatedAt: '2026-12-09T12:10:00Z',
+          },
+        ],
+        'v2',
+      );
+      assert.equal(repo.findProductByBarcode('BC-010')?.stockQuantity, 0);
+      const conflictRow = db
+        .prepare("SELECT payload FROM local_audit_logs WHERE action = 'STOCK_RECONCILIATION_CONFLICT'")
+        .get() as { payload: string } | undefined;
+      assert.ok(conflictRow);
     } finally {
       await new Promise<void>((resolve) => wpMock.close(() => resolve()));
       db.close();

@@ -170,6 +170,12 @@ class WooPOS_Orders_Endpoint
 
             $order = wc_create_order(['status' => 'pending']);
             $order->set_created_via('woopos');
+            if (!empty($data['completedAt'])) {
+                $completed_ts = strtotime((string) $data['completedAt']);
+                if ($completed_ts !== false) {
+                    $order->set_date_created($completed_ts);
+                }
+            }
             $order->set_customer_id(0);
             $order->set_billing_email('');
             $order->set_currency(sanitize_text_field((string) ($data['currency'] ?? 'GHS')));

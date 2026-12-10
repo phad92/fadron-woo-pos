@@ -415,6 +415,33 @@
           </div>
         </div>
       </section>
+
+      <section class="panel supervisor-only" id="stock-movements-panel" style="margin-top:16px;">
+        <div class="panel-head">
+          <div>
+            <h2>Stock Movements &amp; Reconciliation</h2>
+            <p class="muted">Audit log of restocks, damaged/expired stock, and sync status with WooCommerce.</p>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" id="refresh-stock-movements-btn">Refresh</button>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Date &amp; Time</th>
+                <th>Product</th>
+                <th>Type</th>
+                <th>Delta</th>
+                <th>Prev &rarr; New</th>
+                <th>Reason</th>
+                <th>Actor</th>
+                <th>Sync</th>
+              </tr>
+            </thead>
+            <tbody id="stock-movements-tbody"></tbody>
+          </table>
+        </div>
+      </section>
     </main>
 
     <!-- REPORTS VIEW -->

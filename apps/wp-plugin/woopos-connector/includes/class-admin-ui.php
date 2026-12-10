@@ -387,6 +387,11 @@ class WooPOS_Admin_UI
             : "SELECT * FROM {$audit_table} ORDER BY created_at DESC LIMIT 500";
         $audits = $wpdb->get_results($audits_sql);
 
+        $stock_sql = $terminal_filter !== ''
+            ? $wpdb->prepare("SELECT * FROM {$audit_table} WHERE action = 'STOCK_MOVEMENT_APPLIED' AND terminal_id = %s ORDER BY created_at DESC LIMIT 500", $terminal_filter)
+            : "SELECT * FROM {$audit_table} WHERE action = 'STOCK_MOVEMENT_APPLIED' ORDER BY created_at DESC LIMIT 500";
+        $stock_movements = $wpdb->get_results($stock_sql);
+
         $open_conflicts = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$conflicts_table} WHERE status = 'NEEDS_PHYSICAL_AUDIT'");
 
         echo '<div class="wrap"><h1>WooPOS Reports</h1>';
@@ -425,6 +430,23 @@ class WooPOS_Admin_UI
             foreach ($shifts as $s) {
                 $closing = $s->closing_cash_minor !== null ? number_format(((int) $s->closing_cash_minor) / 100, 2) : 'Open';
                 echo '<tr><td><code>' . esc_html(substr((string) $s->id, 0, 8)) . '</code></td><td>' . esc_html((string) $s->terminal_id) . '</td><td>' . esc_html(self::resolve_cashier_label((string) $s->cashier_id)) . '</td><td>' . esc_html(number_format(((int) $s->opening_float_minor) / 100, 2)) . '</td><td>' . esc_html(number_format(((int) $s->cash_paid_out_minor) / 100, 2)) . '</td><td>' . esc_html($closing) . '</td><td>' . esc_html((string) $s->opened_at) . '</td><td>' . esc_html((string) ($s->closed_at ?: '—')) . '</td></tr>';
+            }
+        }
+        echo '</tbody></table>';
+
+        echo '<h2>Stock Adjustments &amp; Reconciliation (Latest 500)</h2>';
+        echo '<table id="woopos-rep-stock" class="widefat striped" style="margin-bottom:8px;"><thead><tr><th>Time</th><th>Terminal</th><th>Product ID</th><th>Type</th><th>Delta</th><th>Reason</th><th>Actor</th></tr></thead><tbody>';
+        if (empty($stock_movements)) {
+            echo '<tr data-empty="1"><td colspan="7">No synced stock adjustments recorded yet.</td></tr>';
+        } else {
+            foreach ($stock_movements as $sm) {
+                $sp = $sm->payload ? json_decode((string) $sm->payload, true) : [];
+                $pid = isset($sp['wcProductId']) ? '#' . (int) $sp['wcProductId'] : '—';
+                $mtype = (string) ($sp['movementType'] ?? '—');
+                $delta = isset($sp['deltaQty']) ? (int) $sp['deltaQty'] : 0;
+                $delta_lbl = $delta > 0 ? '+' . $delta : (string) $delta;
+                $reason = (string) ($sp['reason'] ?? '—');
+                echo '<tr><td>' . esc_html((string) $sm->created_at) . '</td><td>' . esc_html((string) $sm->terminal_id) . '</td><td>' . esc_html($pid) . '</td><td><code>' . esc_html($mtype) . '</code></td><td><strong>' . esc_html($delta_lbl) . '</strong></td><td>' . esc_html($reason) . '</td><td>' . esc_html(self::resolve_cashier_label((string) $sm->actor_id)) . '</td></tr>';
             }
         }
         echo '</tbody></table>';
@@ -537,6 +559,7 @@ class WooPOS_Admin_UI
           }
           initTable("woopos-rep-cashiers", "Search cashier...");
           initTable("woopos-rep-shifts", "Search shift ID, terminal, cashier...");
+          initTable("woopos-rep-stock", "Search product, type, reason...");
           initTable("woopos-rep-audits", "Search actor, action, details...");
         })();
         </script></div>';

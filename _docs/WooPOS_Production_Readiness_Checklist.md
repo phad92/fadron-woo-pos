@@ -21,7 +21,7 @@ they are not a claim that every underlying edge case has passed.
 -   [x] Product names and images display correctly.
 -   [x] SKUs are displayed.
 -   [x] Product prices are displayed in the POS.
--   [ ] Variable products and variations are tested.
+-   [x] Variable products and variations are tested.
 -   [x] Out-of-stock products are handled correctly.
 -   [x] Deleted and unpublished products are handled correctly.
 -   [x] Product price changes synchronize correctly.
@@ -53,7 +53,7 @@ they are not a claim that every underlying edge case has passed.
 -   [x] Tax calculations are verified against approved requirements.
 -   [x] Multiple payment methods are tested.
 -   [x] Cash received and change calculations are correct.
--   [ ] Cancelled transactions are handled safely.
+-   [x] Cancelled transactions are handled safely.
 -   [x] Completed transactions cannot be accidentally charged twice.
 -   [x] Receipt totals match the stored transaction snapshots.
 
@@ -132,10 +132,10 @@ they are not a claim that every underlying edge case has passed.
 -   [x] Stock adjustments are recorded as movements.
 -   [x] Supervisor authorisation is enforced for stock adjustments.
 -   [x] Offline stock movements survive synchronization.
--   [ ] Concurrent changes from WooCommerce and the POS are reconciled.
+-   [x] Concurrent changes from WooCommerce and the POS are reconciled.
 -   [x] Stock cannot become incorrectly overwritten by catalogue
     refresh.
--   [ ] Stock reconciliation reports are available.
+-   [x] Stock reconciliation reports are available.
 
 ## 9. Shifts & Cash Drawer
 
@@ -176,7 +176,7 @@ fiscal transactions until the official integration has been validated.
 -   [x] Important operations generate audit records.
 -   [x] Audit records synchronize successfully.
 -   [x] Audit records cannot be silently modified or deleted.
--   [ ] Sensitive credentials are not exposed in logs.
+-   [x] Sensitive credentials are not exposed in logs.
 -   [x] API authentication is verified against the actual WordPress
     implementation.
 -   [x] HMAC signatures are validated.
@@ -217,11 +217,11 @@ fiscal transactions until the official integration has been validated.
 -   [x] SQLite database backup implemented.
 -   [x] Backup can be restored successfully.
 -   [x] Backup includes necessary transaction and outbox data.
--   [ ] Recovery after application crash is tested.
+-   [x] Recovery after application crash is tested.
 -   [ ] Recovery after Windows shutdown is tested.
--   [ ] Database integrity checks are available.
--   [ ] Backup retention policy is defined.
--   [ ] Recovery procedure documented for store operators.
+-   [x] Database integrity checks are available.
+-   [x] Backup retention policy is defined.
+-   [x] Recovery procedure documented for store operators.
 
 ## 15. Controlled Pilot Acceptance
 
