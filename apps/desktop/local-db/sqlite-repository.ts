@@ -85,6 +85,7 @@ export interface StockMovementRecord {
 export interface OutboxOrderDraft {
   saleId: string;
   terminalId: string;
+  cashierName?: string;
   buyerName?: string;
   buyerTin?: string;
   paymentMethod?: 'CASH' | 'MOMO';

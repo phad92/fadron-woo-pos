@@ -51,14 +51,7 @@ class WooPOS_Admin_UI
             $name = (string) $order->get_meta('_woopos_cashier_name');
             if ($name === '') {
                 $cashier_id = (string) $order->get_meta('_woopos_cashier_id');
-                if ($cashier_id !== '' && is_numeric($cashier_id)) {
-                    $user = get_userdata((int) $cashier_id);
-                    if ($user instanceof WP_User) {
-                        $name = trim($user->first_name . ' ' . $user->last_name) ?: $user->display_name;
-                    } else {
-                        $name = $cashier_id;
-                    }
-                }
+                $name = self::resolve_cashier_label($cashier_id);
             }
             echo $name !== '' ? esc_html($name) : '<span class="na">&ndash;</span>';
         }
@@ -102,11 +95,24 @@ class WooPOS_Admin_UI
             return $cache[$cashier_id];
         }
         $name = $cashier_id;
+        $user = null;
         if (is_numeric($cashier_id)) {
-            $user = get_userdata((int) $cashier_id);
-            if ($user instanceof WP_User) {
-                $name = trim($user->first_name . ' ' . $user->last_name) ?: $user->display_name;
+            $u = get_userdata((int) $cashier_id);
+            if ($u instanceof WP_User) {
+                $user = $u;
             }
+        } else {
+            $matched = get_users([
+                'meta_key' => '_woopos_local_id',
+                'meta_value' => $cashier_id,
+                'number' => 1,
+            ]);
+            if (!empty($matched) && $matched[0] instanceof WP_User) {
+                $user = $matched[0];
+            }
+        }
+        if ($user instanceof WP_User) {
+            $name = trim($user->first_name . ' ' . $user->last_name) ?: $user->display_name;
         }
         $cache[$cashier_id] = $name;
         return $name;
@@ -367,13 +373,13 @@ class WooPOS_Admin_UI
         $conflicts_table = $wpdb->prefix . 'woopos_conflicts';
 
         $shifts_sql = $terminal_filter !== ''
-            ? $wpdb->prepare("SELECT * FROM {$shifts_table} WHERE terminal_id = %s ORDER BY opened_at DESC LIMIT 100", $terminal_filter)
-            : "SELECT * FROM {$shifts_table} ORDER BY opened_at DESC LIMIT 100";
+            ? $wpdb->prepare("SELECT * FROM {$shifts_table} WHERE terminal_id = %s ORDER BY opened_at DESC LIMIT 500", $terminal_filter)
+            : "SELECT * FROM {$shifts_table} ORDER BY opened_at DESC LIMIT 500";
         $shifts = $wpdb->get_results($shifts_sql);
 
         $audits_sql = $terminal_filter !== ''
-            ? $wpdb->prepare("SELECT * FROM {$audit_table} WHERE terminal_id = %s ORDER BY created_at DESC LIMIT 100", $terminal_filter)
-            : "SELECT * FROM {$audit_table} ORDER BY created_at DESC LIMIT 100";
+            ? $wpdb->prepare("SELECT * FROM {$audit_table} WHERE terminal_id = %s ORDER BY created_at DESC LIMIT 500", $terminal_filter)
+            : "SELECT * FROM {$audit_table} ORDER BY created_at DESC LIMIT 500";
         $audits = $wpdb->get_results($audits_sql);
 
         $open_conflicts = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$conflicts_table} WHERE status = 'NEEDS_PHYSICAL_AUDIT'");
@@ -396,9 +402,9 @@ class WooPOS_Admin_UI
         echo '</div>';
 
         echo '<h2>Sales by Cashier</h2>';
-        echo '<table class="widefat striped" style="margin-bottom:20px;"><thead><tr><th>Cashier</th><th>Orders</th><th>Cash</th><th>Mobile Money</th><th>Gross Total</th></tr></thead><tbody>';
+        echo '<table id="woopos-rep-cashiers" class="widefat striped" style="margin-bottom:8px;"><thead><tr><th>Cashier</th><th>Orders</th><th>Cash</th><th>Mobile Money</th><th>Gross Total</th></tr></thead><tbody>';
         if (empty($by_cashier)) {
-            echo '<tr><td colspan="5">No POS orders in the selected range.</td></tr>';
+            echo '<tr data-empty="1"><td colspan="5">No POS orders in the selected range.</td></tr>';
         } else {
             foreach ($by_cashier as $row) {
                 echo '<tr><td>' . esc_html($row['name']) . '</td><td>' . esc_html((string) $row['orders']) . '</td><td>' . esc_html(number_format($row['cash'], 2)) . '</td><td>' . esc_html(number_format($row['momo'], 2)) . '</td><td><strong>' . esc_html(number_format($row['gross'], 2)) . '</strong></td></tr>';
@@ -407,9 +413,9 @@ class WooPOS_Admin_UI
         echo '</tbody></table>';
 
         echo '<h2>Synced Shifts / Z-Reports</h2>';
-        echo '<table class="widefat striped" style="margin-bottom:20px;"><thead><tr><th>Shift ID</th><th>Terminal</th><th>Cashier</th><th>Opening Float</th><th>Cash Paid Out</th><th>Closing Cash</th><th>Opened</th><th>Closed</th></tr></thead><tbody>';
+        echo '<table id="woopos-rep-shifts" class="widefat striped" style="margin-bottom:8px;"><thead><tr><th>Shift ID</th><th>Terminal</th><th>Cashier</th><th>Opening Float</th><th>Cash Paid Out</th><th>Closing Cash</th><th>Opened</th><th>Closed</th></tr></thead><tbody>';
         if (empty($shifts)) {
-            echo '<tr><td colspan="8">No synced shifts recorded yet.</td></tr>';
+            echo '<tr data-empty="1"><td colspan="8">No synced shifts recorded yet.</td></tr>';
         } else {
             foreach ($shifts as $s) {
                 $closing = $s->closing_cash_minor !== null ? number_format(((int) $s->closing_cash_minor) / 100, 2) : 'Open';
@@ -418,15 +424,116 @@ class WooPOS_Admin_UI
         }
         echo '</tbody></table>';
 
-        echo '<h2>POS Audit Trail (Latest 100)</h2>';
-        echo '<table class="widefat striped"><thead><tr><th>Time</th><th>Terminal</th><th>Actor</th><th>Action</th><th>Details</th></tr></thead><tbody>';
+        echo '<h2>POS Audit Trail (Latest 500)</h2>';
+        echo '<table id="woopos-rep-audits" class="widefat striped" style="margin-bottom:8px;"><thead><tr><th>Time</th><th>Terminal</th><th>Actor</th><th>Action</th><th>Details</th></tr></thead><tbody>';
         if (empty($audits)) {
-            echo '<tr><td colspan="5">No synced audit events recorded yet.</td></tr>';
+            echo '<tr data-empty="1"><td colspan="5">No synced audit events recorded yet.</td></tr>';
         } else {
             foreach ($audits as $a) {
                 echo '<tr><td>' . esc_html((string) $a->created_at) . '</td><td>' . esc_html((string) $a->terminal_id) . '</td><td>' . esc_html(self::resolve_cashier_label((string) $a->actor_id)) . '</td><td><code>' . esc_html((string) $a->action) . '</code></td><td><code>' . esc_html(substr((string) ($a->payload ?? ''), 0, 180)) . '</code></td></tr>';
             }
         }
-        echo '</tbody></table></div>';
+        echo '</tbody></table>';
+        echo '<script>
+        (function(){
+          function initTable(id, placeholder) {
+            var table = document.getElementById(id);
+            if (!table || !table.tBodies.length) return;
+            var tbody = table.tBodies[0];
+            var allRows = Array.from(tbody.rows).filter(function(r){ return !r.dataset.empty; });
+            var page = 1, pageSize = 10, query = "";
+
+            var topBar = document.createElement("div");
+            topBar.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:8px;margin:6px 0;flex-wrap:wrap;";
+            var search = document.createElement("input");
+            search.type = "search";
+            search.placeholder = placeholder;
+            search.style.cssText = "min-width:240px;padding:4px 8px;";
+            var sizeWrap = document.createElement("label");
+            sizeWrap.textContent = "Per page ";
+            var sizeSel = document.createElement("select");
+            [10, 15, 25, 50].forEach(function(n){
+              var o = document.createElement("option");
+              o.value = String(n); o.textContent = String(n);
+              sizeSel.appendChild(o);
+            });
+            sizeWrap.appendChild(sizeSel);
+            topBar.appendChild(search);
+            topBar.appendChild(sizeWrap);
+            table.parentNode.insertBefore(topBar, table);
+
+            var navBar = document.createElement("div");
+            navBar.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:8px;margin:4px 0 22px;flex-wrap:wrap;";
+            var info = document.createElement("span");
+            var btns = document.createElement("div");
+            btns.style.cssText = "display:flex;gap:4px;align-items:center;flex-wrap:wrap;";
+            navBar.appendChild(info);
+            navBar.appendChild(btns);
+            table.parentNode.insertBefore(navBar, table.nextSibling);
+
+            var noMatchRow = document.createElement("tr");
+            var td = document.createElement("td");
+            td.colSpan = table.tHead && table.tHead.rows[0] ? table.tHead.rows[0].cells.length : 1;
+            td.textContent = "No matching records.";
+            noMatchRow.appendChild(td);
+
+            function render() {
+              var q = query.trim().toLowerCase();
+              var filtered = q ? allRows.filter(function(r){ return r.textContent.toLowerCase().indexOf(q) !== -1; }) : allRows;
+              var total = filtered.length;
+              var totalPages = Math.max(1, Math.ceil(total / pageSize));
+              if (page > totalPages) page = totalPages;
+              if (page < 1) page = 1;
+
+              allRows.forEach(function(r){ r.style.display = "none"; });
+              if (noMatchRow.parentNode) noMatchRow.parentNode.removeChild(noMatchRow);
+
+              if (allRows.length === 0) {
+                info.textContent = "0 items";
+                btns.innerHTML = "";
+                return;
+              }
+              if (total === 0) {
+                tbody.appendChild(noMatchRow);
+              } else {
+                var start = (page - 1) * pageSize;
+                filtered.slice(start, start + pageSize).forEach(function(r){ r.style.display = ""; });
+              }
+
+              info.textContent = "Page " + page + " of " + totalPages + " (" + total + " items)";
+              btns.innerHTML = "";
+              function mkBtn(label, targetPage, disabled, active) {
+                var b = document.createElement("button");
+                b.type = "button";
+                b.className = active ? "button button-primary button-small" : "button button-small";
+                b.textContent = label;
+                b.disabled = disabled;
+                b.addEventListener("click", function(){ page = targetPage; render(); });
+                return b;
+              }
+              btns.appendChild(mkBtn("Prev", page - 1, page <= 1, false));
+              for (var p = 1; p <= totalPages; p++) {
+                if (totalPages > 7 && p > 2 && p < totalPages - 1 && Math.abs(p - page) > 1) {
+                  if (p === 3 || p === totalPages - 2) {
+                    var dots = document.createElement("span");
+                    dots.textContent = "…";
+                    btns.appendChild(dots);
+                  }
+                  continue;
+                }
+                btns.appendChild(mkBtn(String(p), p, false, p === page));
+              }
+              btns.appendChild(mkBtn("Next", page + 1, page >= totalPages, false));
+            }
+
+            search.addEventListener("input", function(){ query = search.value; page = 1; render(); });
+            sizeSel.addEventListener("change", function(){ pageSize = Number(sizeSel.value) || 10; page = 1; render(); });
+            render();
+          }
+          initTable("woopos-rep-cashiers", "Search cashier...");
+          initTable("woopos-rep-shifts", "Search shift ID, terminal, cashier...");
+          initTable("woopos-rep-audits", "Search actor, action, details...");
+        })();
+        </script></div>';
     }
 }

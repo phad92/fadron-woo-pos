@@ -426,6 +426,10 @@ export class PosController {
       };
     });
 
+    const cashierRow = this.db
+      .prepare('SELECT name FROM cached_cashiers WHERE id = ?')
+      .get(input.cashierId) as { name: string } | undefined;
+
     // 1. Local durability first: allocate receiptSeq/prevHash and commit inside one BEGIN IMMEDIATE transaction.
     const saleRecord = await this.repo.allocateAndSaveSaleAtomically(
       {
@@ -452,6 +456,7 @@ export class PosController {
       {
         saleId,
         terminalId: input.terminalId,
+        cashierName: cashierRow?.name,
         buyerName: input.buyerName,
         buyerTin: input.buyerTin,
         paymentMethod,

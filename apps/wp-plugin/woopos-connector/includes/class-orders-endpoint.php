@@ -184,9 +184,24 @@ class WooPOS_Orders_Endpoint
             }
 
             $cashier_id = sanitize_text_field((string) ($data['cashierId'] ?? ''));
-            $cashier_name = '';
-            if ($cashier_id !== '' && is_numeric($cashier_id)) {
-                $cashier_user = get_userdata((int) $cashier_id);
+            $cashier_name = sanitize_text_field((string) ($data['cashierName'] ?? ''));
+            if ($cashier_name === '' && $cashier_id !== '') {
+                $cashier_user = null;
+                if (is_numeric($cashier_id)) {
+                    $u = get_userdata((int) $cashier_id);
+                    if ($u instanceof WP_User) {
+                        $cashier_user = $u;
+                    }
+                } else {
+                    $matched = get_users([
+                        'meta_key' => '_woopos_local_id',
+                        'meta_value' => $cashier_id,
+                        'number' => 1,
+                    ]);
+                    if (!empty($matched) && $matched[0] instanceof WP_User) {
+                        $cashier_user = $matched[0];
+                    }
+                }
                 if ($cashier_user instanceof WP_User) {
                     $cashier_name = trim($cashier_user->first_name . ' ' . $cashier_user->last_name) ?: $cashier_user->display_name;
                 }

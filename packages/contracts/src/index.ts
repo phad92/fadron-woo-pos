@@ -65,6 +65,7 @@ export interface CreatePosOrderRequest {
   saleId: string;
   terminalId: string;
   cashierId: string;
+  cashierName?: string;
   shiftId: string;
   receiptSeq: number;
   receiptNumber: string;
