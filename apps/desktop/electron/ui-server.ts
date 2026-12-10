@@ -157,6 +157,37 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
   const now = opts.now ?? Date.now;
   const sessions = new Map<string, PosSession>();
 
+  const enqueueCashierSync = (cashierId: string, pin?: string): void => {
+    const row = opts.db
+      .prepare('SELECT id, name, surname, othernames, phone, role, status FROM cached_cashiers WHERE id = ?')
+      .get(cashierId) as
+      | { id: string; name: string; surname: string; othernames: string; phone: string; role: string; status: string }
+      | undefined;
+    if (!row) return;
+    const nowIso = new Date().toISOString();
+    opts.db
+      .prepare(
+        `INSERT INTO outbox_events (id, event_type, aggregate_id, payload, status, attempts, next_attempt_at, created_at)
+         VALUES (?, 'CASHIER_SYNC', ?, ?, 'PENDING', 0, ?, ?)`,
+      )
+      .run(
+        crypto.randomUUID(),
+        row.id,
+        JSON.stringify({
+          id: row.id,
+          name: row.name,
+          surname: row.surname,
+          othernames: row.othernames,
+          phone: row.phone,
+          role: row.role,
+          status: row.status,
+          ...(pin ? { pin } : {}),
+        }),
+        nowIso,
+        nowIso,
+      );
+  };
+
   const verifySupervisorOverride = (body: Record<string, unknown>): string | undefined => {
     if (!opts.authService || !body.supervisorId || !body.supervisorPin) {
       return undefined;
@@ -575,8 +606,69 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
           ],
           nowIso,
         );
+        enqueueCashierSync(id, pin);
         opts.repo.appendAuditLog(actor.id, 'CASHIER_CREATED', { id, surname, othernames, phone, role });
         sendJson(res, 201, { id, name, surname, othernames, phone, role, status: 'active' });
+        return;
+      }
+
+      const userEditMatch = pathname.match(/^\/api\/users\/([^/]+)$/);
+      if (req.method === 'PUT' && userEditMatch) {
+        const actor = requireSupervisor(req, res, 'PUT /api/users/:id');
+        if (!actor) return;
+        const targetId = decodeURIComponent(userEditMatch[1]);
+        const existing = opts.db
+          .prepare('SELECT id FROM cached_cashiers WHERE id = ?')
+          .get(targetId) as { id: string } | undefined;
+        if (!existing) {
+          sendJson(res, 404, { error: 'Cashier not found.' });
+          return;
+        }
+        const body = await readJson(req);
+        const surname = String(body.surname ?? '').trim();
+        const othernames = String(body.othernames ?? '').trim();
+        const phone = String(body.phone ?? '').trim();
+        const name = `${othernames} ${surname}`.trim();
+        const role = body.role === 'supervisor' ? 'supervisor' : 'cashier';
+        const pin = typeof body.pin === 'string' ? body.pin.trim() : '';
+        if (!surname || !othernames || !phone) {
+          sendJson(res, 400, { error: 'Surname, other names, and phone number are required.' });
+          return;
+        }
+        if (pin !== '' && !/^\d{4,6}$/.test(pin)) {
+          sendJson(res, 400, { error: 'PIN must be a 4–6 digit number.' });
+          return;
+        }
+        if (pin !== '') {
+          const salt = crypto.randomBytes(8).toString('hex');
+          const secret = opts.terminalSecret || 'local-dev-terminal-secret';
+          const verifier = deriveOfflinePinVerifier(pin, salt, secret);
+          opts.db
+            .prepare(
+              `UPDATE cached_cashiers
+               SET name = ?, surname = ?, othernames = ?, phone = ?, role = ?, salt = ?, offline_verifier = ?, failed_attempts = 0, locked_until = NULL
+               WHERE id = ?`,
+            )
+            .run(name, surname, othernames, phone, role, salt, verifier, targetId);
+        } else {
+          opts.db
+            .prepare(
+              `UPDATE cached_cashiers
+               SET name = ?, surname = ?, othernames = ?, phone = ?, role = ?
+               WHERE id = ?`,
+            )
+            .run(name, surname, othernames, phone, role, targetId);
+        }
+        enqueueCashierSync(targetId, pin !== '' ? pin : undefined);
+        opts.repo.appendAuditLog(actor.id, 'CASHIER_UPDATED', {
+          targetId,
+          surname,
+          othernames,
+          phone,
+          role,
+          pinChanged: pin !== '',
+        });
+        sendJson(res, 200, { id: targetId, name, surname, othernames, phone, role });
         return;
       }
 
@@ -590,6 +682,7 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
         opts.db
           .prepare('UPDATE cached_cashiers SET status = ?, failed_attempts = 0, locked_until = NULL WHERE id = ?')
           .run(status, targetId);
+        enqueueCashierSync(targetId);
         opts.repo.appendAuditLog(actor.id, 'CASHIER_STATUS_CHANGED', { targetId, status });
         sendJson(res, 200, { ok: true });
         return;
@@ -1232,7 +1325,7 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
           .prepare(
             `UPDATE outbox_events
              SET status = 'PENDING', attempts = 0, next_attempt_at = ?, locked_until = NULL
-             WHERE status = 'QUARANTINED' AND event_type IN ('ORDER_CREATE', 'SHIFT_SYNC', 'AUDIT_SYNC')`,
+             WHERE status = 'QUARANTINED' AND event_type IN ('ORDER_CREATE', 'SHIFT_SYNC', 'AUDIT_SYNC', 'CASHIER_SYNC')`,
           )
           .run(nowIso);
         const requeued = Number(upd.changes ?? 0);

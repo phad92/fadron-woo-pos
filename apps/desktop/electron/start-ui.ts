@@ -11,10 +11,17 @@ import { MonotonicClockGuard } from './security/monotonic-clock.js';
 import { deriveOfflinePinVerifier, OfflineAuthService } from './security/offline-auth.js';
 import { CatalogueSyncService } from './sync/catalogue-sync.js';
 import { OutboxWorker } from './sync/outbox-worker.js';
-import { createRuntimeAdapters, resolveRuntimeConfig } from './runtime-config.js';
+import { createRuntimeAdapters, loadEnvFiles, resolveRuntimeConfig } from './runtime-config.js';
 import { createPosLogger } from './logger.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+loadEnvFiles([
+  ...(process.env.WOOPOS_ENV_FILE ? [process.env.WOOPOS_ENV_FILE] : []),
+  ...(process.env.WOOPOS_DB_PATH ? [path.join(path.dirname(process.env.WOOPOS_DB_PATH), '.env')] : []),
+  path.resolve(__dirname, '../../.env'),
+  path.resolve(__dirname, '../../../../.env'),
+  path.join(process.cwd(), '.env'),
+]);
 const cfg = resolveRuntimeConfig(process.env);
 const dbPath = process.env.WOOPOS_DB_PATH ?? path.resolve(__dirname, '../../woopos-local.sqlite');
 const logger = createPosLogger(path.join(path.dirname(dbPath), 'logs'));
@@ -186,8 +193,15 @@ const server = createPosUiServer({
     }
     if (outboxWorker) {
       const res = await outboxWorker.runOnce();
-      logger.info('SYNC_OUTBOX_DONE', { synced: res.synced, failed: res.failed, quarantined: res.quarantined });
-      return { synced: res.synced };
+      const sa = await outboxWorker.syncPendingShiftsAndAudits(cfg.terminalId);
+      logger.info('SYNC_OUTBOX_DONE', {
+        synced: res.synced,
+        failed: res.failed,
+        quarantined: res.quarantined,
+        shiftsSynced: sa.shiftsSynced,
+        auditsSynced: sa.auditsSynced,
+      });
+      return { synced: res.synced + sa.shiftsSynced + sa.auditsSynced };
     }
     return { synced: 0 };
   },
@@ -220,13 +234,16 @@ if (catalogueSync || outboxWorker) {
       if (dueOutbox && outboxWorker) {
         lastOutboxRunAt = nowMs;
         const res = await outboxWorker.runOnce();
-        if (res.processed > 0 || res.refundsCreditNoted > 0) {
+        const sa = await outboxWorker.syncPendingShiftsAndAudits(cfg.terminalId);
+        if (res.processed > 0 || res.refundsCreditNoted > 0 || sa.shiftsSynced > 0 || sa.auditsSynced > 0) {
           logger.info('AUTO_SYNC_OUTBOX', {
             processed: res.processed,
             synced: res.synced,
             failed: res.failed,
             quarantined: res.quarantined,
             refundsCreditNoted: res.refundsCreditNoted,
+            shiftsSynced: sa.shiftsSynced,
+            auditsSynced: sa.auditsSynced,
           });
         }
       }

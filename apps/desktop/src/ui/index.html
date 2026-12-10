@@ -558,57 +558,66 @@
 
     <!-- CASHIERS / USER MANAGEMENT VIEW -->
     <main class="view" id="view-users">
-      <div class="settings-grid">
-        <section class="panel">
-          <div class="panel-head">
-            <h2>Cashier Accounts</h2>
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Cashier Accounts</h2>
+          <div class="panel-actions">
+            <button type="button" class="btn btn-primary btn-sm" id="open-add-user-btn">+ Add Cashier</button>
             <button type="button" class="btn btn-ghost btn-sm" id="refresh-users-btn">Refresh</button>
           </div>
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th><button type="button" class="sort-btn" data-users-sort="id">ID <span class="sort-ind"></span></button></th>
-                  <th><button type="button" class="sort-btn" data-users-sort="surname">Surname <span class="sort-ind">▲</span></button></th>
-                  <th><button type="button" class="sort-btn" data-users-sort="othernames">Other Names <span class="sort-ind"></span></button></th>
-                  <th><button type="button" class="sort-btn" data-users-sort="phone">Phone <span class="sort-ind"></span></button></th>
-                  <th><button type="button" class="sort-btn" data-users-sort="role">Role <span class="sort-ind"></span></button></th>
-                  <th><button type="button" class="sort-btn" data-users-sort="status">Status <span class="sort-ind"></span></button></th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody id="users-tbody"></tbody>
-            </table>
-          </div>
-        </section>
-
-        <section class="panel">
-          <h2>Add Cashier / Supervisor</h2>
-          <p class="muted">Create local offline-capable cashier accounts or reset a PIN (Supervisor/Admin only).</p>
-          <form id="add-user-form" class="form-grid">
-            <label>Surname
-              <input type="text" id="user-surname" placeholder="e.g. Boateng" required />
-            </label>
-            <label>Other Names
-              <input type="text" id="user-othernames" placeholder="e.g. Efua" required />
-            </label>
-            <label>Phone Number
-              <input type="tel" id="user-phone" placeholder="e.g. 0241234567" required />
-            </label>
-            <label>Role
-              <select id="user-role">
-                <option value="cashier">Cashier</option>
-                <option value="supervisor">Supervisor</option>
-              </select>
-            </label>
-            <label>PIN (4–6 digits)
-              <input type="password" inputmode="numeric" id="user-pin" minlength="4" maxlength="6" placeholder="e.g. 4321" required />
-            </label>
-            <button type="submit" class="btn btn-primary">Save Cashier</button>
-          </form>
-        </section>
-      </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th><button type="button" class="sort-btn" data-users-sort="id">ID <span class="sort-ind"></span></button></th>
+                <th><button type="button" class="sort-btn" data-users-sort="surname">Surname <span class="sort-ind">▲</span></button></th>
+                <th><button type="button" class="sort-btn" data-users-sort="othernames">Other Names <span class="sort-ind"></span></button></th>
+                <th><button type="button" class="sort-btn" data-users-sort="phone">Phone <span class="sort-ind"></span></button></th>
+                <th><button type="button" class="sort-btn" data-users-sort="role">Role <span class="sort-ind"></span></button></th>
+                <th><button type="button" class="sort-btn" data-users-sort="status">Status <span class="sort-ind"></span></button></th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="users-tbody"></tbody>
+          </table>
+        </div>
+      </section>
     </main>
+
+    <!-- ADD / EDIT CASHIER MODAL -->
+    <dialog id="user-dialog" aria-labelledby="user-form-title">
+      <div class="dialog-head">
+        <h1 id="user-form-title">Add Cashier / Supervisor</h1>
+        <button type="button" class="btn btn-ghost btn-sm" id="user-dialog-close">Esc</button>
+      </div>
+      <p class="muted">Create or edit local offline-capable cashier accounts or reset a PIN (Supervisor/Admin only).</p>
+      <form id="add-user-form" class="form-grid">
+        <input type="hidden" id="edit-user-id" value="" />
+        <label>Surname
+          <input type="text" id="user-surname" placeholder="e.g. Boateng" required />
+        </label>
+        <label>Other Names
+          <input type="text" id="user-othernames" placeholder="e.g. Efua" required />
+        </label>
+        <label>Phone Number
+          <input type="tel" id="user-phone" placeholder="e.g. 0241234567" required />
+        </label>
+        <label>Role
+          <select id="user-role">
+            <option value="cashier">Cashier</option>
+            <option value="supervisor">Supervisor</option>
+          </select>
+        </label>
+        <label>PIN (4–6 digits)
+          <input type="password" inputmode="numeric" id="user-pin" minlength="4" maxlength="6" placeholder="e.g. 4321" required />
+        </label>
+        <div class="dialog-actions">
+          <button type="button" class="btn btn-ghost" id="cancel-edit-user-btn">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="save-user-btn">Save Cashier</button>
+        </div>
+      </form>
+    </dialog>
 
     <!-- HARDWARE & SYNC VIEW -->
     <main class="view" id="view-hardware">

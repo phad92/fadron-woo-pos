@@ -20,6 +20,12 @@ class WooPOS_Sync_Endpoints
             'permission_callback' => ['WooPOS_Auth', 'verify_request'],
         ]);
 
+        register_rest_route('woopos/v1', '/cashiers', [
+            'methods' => 'POST',
+            'callback' => [self::class, 'sync_cashier'],
+            'permission_callback' => ['WooPOS_Auth', 'verify_request'],
+        ]);
+
         register_rest_route('woopos/v1', '/products/changes', [
             'methods' => 'GET',
             'callback' => [self::class, 'product_changes'],
@@ -67,6 +73,92 @@ class WooPOS_Sync_Endpoints
             'cashiers' => self::query_cashiers(),
             'serverTime' => gmdate('c'),
         ], 200);
+    }
+
+    public static function sync_cashier(WP_REST_Request $request): WP_REST_Response|WP_Error
+    {
+        $data = $request->get_json_params();
+        if (!is_array($data) || empty($data['id'])) {
+            return new WP_Error('woopos_bad_request', 'Missing cashier id.', ['status' => 400]);
+        }
+
+        $local_id = sanitize_text_field((string) $data['id']);
+        $surname = sanitize_text_field((string) ($data['surname'] ?? ''));
+        $othernames = sanitize_text_field((string) ($data['othernames'] ?? ''));
+        $phone = sanitize_text_field((string) ($data['phone'] ?? ''));
+        $role = ($data['role'] ?? '') === 'supervisor' ? 'supervisor' : 'cashier';
+        $status = ($data['status'] ?? '') === 'revoked' ? 'revoked' : 'active';
+        $pin = isset($data['pin']) ? trim((string) $data['pin']) : '';
+
+        $user_id = 0;
+        if (is_numeric($local_id) && get_userdata((int) $local_id)) {
+            $user_id = (int) $local_id;
+        } else {
+            $matched = get_users([
+                'meta_key' => '_woopos_local_id',
+                'meta_value' => $local_id,
+                'number' => 1,
+                'fields' => 'ID',
+            ]);
+            if (!empty($matched)) {
+                $user_id = (int) $matched[0];
+            }
+        }
+
+        $display = trim($othernames . ' ' . $surname) ?: sanitize_text_field((string) ($data['name'] ?? $local_id));
+
+        if ($user_id <= 0) {
+            $login_base = sanitize_user(strtolower(str_replace(' ', '.', $display)), true) ?: 'cashier';
+            $login = $login_base;
+            $suffix = 1;
+            while (username_exists($login)) {
+                $login = $login_base . $suffix;
+                $suffix++;
+            }
+            $created = wp_insert_user([
+                'user_login' => $login,
+                'user_pass' => wp_generate_password(24, true, true),
+                'first_name' => $othernames,
+                'last_name' => $surname,
+                'display_name' => $display,
+                'role' => 'subscriber',
+            ]);
+            if (is_wp_error($created)) {
+                return $created;
+            }
+            $user_id = (int) $created;
+            update_user_meta($user_id, '_woopos_local_id', $local_id);
+        } else {
+            if ($surname !== '') {
+                update_user_meta($user_id, 'last_name', $surname);
+            }
+            if ($othernames !== '') {
+                update_user_meta($user_id, 'first_name', $othernames);
+            }
+            if ($display !== '') {
+                wp_update_user(['ID' => $user_id, 'display_name' => $display]);
+            }
+        }
+
+        update_user_meta($user_id, '_woopos_role', $role);
+        update_user_meta($user_id, '_woopos_status', $status);
+        if ($phone !== '') {
+            update_user_meta($user_id, '_woopos_phone', $phone);
+        }
+
+        if ($pin !== '' && preg_match('/^\d{4,8}$/', $pin)) {
+            $secret = (string) get_option('woopos_connector_hmac_secret', '');
+            $salt = 'hmac-sha256:' . bin2hex(random_bytes(16));
+            $verifier = hash_hmac('sha256', $pin . ':' . $secret, $salt);
+            update_user_meta($user_id, '_woopos_offline_salt', $salt);
+            update_user_meta($user_id, '_woopos_offline_verifier', $verifier);
+        } elseif (!get_user_meta($user_id, '_woopos_offline_verifier', true)) {
+            // Ensure query_cashiers includes status-only updates if verifier exists, or placeholder if absent.
+            update_user_meta($user_id, '_woopos_offline_salt', '');
+            update_user_meta($user_id, '_woopos_offline_verifier', '');
+        }
+
+        return new WP_REST_Response(['ok' => true, 'wpUserId' => (string) $user_id, 'id' => $local_id], 200);
     }
 
     public static function product_changes(WP_REST_Request $request): WP_REST_Response
@@ -168,8 +260,9 @@ class WooPOS_Sync_Endpoints
             $othernames = (string) ($user->first_name ?: '');
             $full_name = trim($othernames . ' ' . $surname) ?: $user->display_name;
             $phone = (string) (get_user_meta($user->ID, '_woopos_phone', true) ?: get_user_meta($user->ID, 'billing_phone', true));
+            $local_id = (string) get_user_meta($user->ID, '_woopos_local_id', true);
             $out[] = [
-                'id' => (string) $user->ID,
+                'id' => $local_id !== '' ? $local_id : (string) $user->ID,
                 'name' => $full_name,
                 'surname' => $surname,
                 'othernames' => $othernames,

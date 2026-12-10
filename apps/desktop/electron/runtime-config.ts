@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { InMemoryTestProtector, WindowsDpapiProtector, type SecretProtector } from './security/dpapi.js';
 import { MemoryPrinterTransport, WindowsSpoolerTransport, type RawPrinterTransport } from './printing/windows-spooler.js';
 import { HttpGraEvatClient, StubGraEvatClient, type GraEvatClient } from './sync/gra-evat.js';
@@ -25,6 +26,28 @@ function isLocalhostHttp(urlStr: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function loadEnvFiles(candidatePaths: string[], targetEnv: NodeJS.ProcessEnv = process.env): string | null {
+  for (const filePath of candidatePaths) {
+    if (!filePath || !fs.existsSync(filePath)) continue;
+    const raw = fs.readFileSync(filePath, 'utf8');
+    for (const rawLine of raw.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      const eq = line.indexOf('=');
+      if (eq <= 0) continue;
+      const key = line.slice(0, eq).trim();
+      if (!key || targetEnv[key] !== undefined) continue;
+      let val = line.slice(eq + 1).trim();
+      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+        val = val.slice(1, -1);
+      }
+      targetEnv[key] = val;
+    }
+    return filePath;
+  }
+  return null;
 }
 
 /**

@@ -1140,10 +1140,25 @@ function renderUsersTable() {
       <td>${u.role}</td>
       <td><span class="badge ${badgeClass}">${statusLabel}</span></td>
       <td>
-        <button type="button" class="btn btn-ghost btn-sm">${u.status === 'revoked' ? 'Activate' : isLocked ? 'Unlock' : 'Revoke'}</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-act="edit">Edit</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-act="toggle">${u.status === 'revoked' ? 'Activate' : isLocked ? 'Unlock' : 'Revoke'}</button>
       </td>
     `;
-    tr.querySelector('button').addEventListener('click', async () => {
+    tr.querySelector('[data-act="edit"]').addEventListener('click', () => {
+      document.getElementById('edit-user-id').value = u.id;
+      document.getElementById('user-surname').value = u.surname || '';
+      document.getElementById('user-othernames').value = u.othernames || u.name || '';
+      document.getElementById('user-phone').value = u.phone || '';
+      document.getElementById('user-role').value = u.role === 'supervisor' ? 'supervisor' : 'cashier';
+      const pinInput = document.getElementById('user-pin');
+      pinInput.value = '';
+      pinInput.required = false;
+      pinInput.placeholder = 'Leave blank to keep PIN';
+      document.getElementById('user-form-title').textContent = `Edit ${u.name}`;
+      document.getElementById('user-dialog').showModal();
+      document.getElementById('user-surname').focus();
+    });
+    tr.querySelector('[data-act="toggle"]').addEventListener('click', async () => {
       try {
         await api(`/api/users/${u.id}/status`, {
           method: 'POST',
@@ -1916,17 +1931,46 @@ document.getElementById('export-report-csv')?.addEventListener('click', () => {
   a.click();
   URL.revokeObjectURL(url);
 });
+const userDialog = document.getElementById('user-dialog');
+
+function resetUserFormMode() {
+  document.getElementById('add-user-form').reset();
+  document.getElementById('edit-user-id').value = '';
+  const pinInput = document.getElementById('user-pin');
+  pinInput.required = true;
+  pinInput.placeholder = 'e.g. 4321';
+  document.getElementById('user-form-title').textContent = 'Add Cashier / Supervisor';
+}
+
+document.getElementById('open-add-user-btn')?.addEventListener('click', () => {
+  resetUserFormMode();
+  userDialog.showModal();
+  document.getElementById('user-surname').focus();
+});
+
+document.getElementById('user-dialog-close')?.addEventListener('click', () => userDialog.close());
+document.getElementById('cancel-edit-user-btn')?.addEventListener('click', () => userDialog.close());
+
 document.getElementById('refresh-users-btn').addEventListener('click', loadUsers);
 document.getElementById('add-user-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   try {
+    const editId = document.getElementById('edit-user-id').value.trim();
     const surname = document.getElementById('user-surname').value.trim();
     const othernames = document.getElementById('user-othernames').value.trim();
     const phone = document.getElementById('user-phone').value.trim();
     const role = document.getElementById('user-role').value;
     const pin = document.getElementById('user-pin').value.trim();
-    await api('/api/users', { method: 'POST', body: JSON.stringify({ surname, othernames, phone, role, pin }) });
-    e.target.reset();
+    if (editId) {
+      await api(`/api/users/${encodeURIComponent(editId)}`, {
+        method: 'PUT',
+        body: JSON.stringify({ surname, othernames, phone, role, ...(pin ? { pin } : {}) }),
+      });
+    } else {
+      await api('/api/users', { method: 'POST', body: JSON.stringify({ surname, othernames, phone, role, pin }) });
+    }
+    resetUserFormMode();
+    userDialog.close();
     showToast(`Saved cashier ${othernames} ${surname}.`);
     await loadUsers();
     await refreshState();

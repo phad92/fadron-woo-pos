@@ -82,6 +82,34 @@ class WooPOS_Admin_UI
             'woopos-connector',
             [self::class, 'render_page']
         );
+        add_submenu_page(
+            'woocommerce',
+            'WooPOS Reports',
+            'WooPOS Reports',
+            'manage_woocommerce',
+            'woopos-reports',
+            [self::class, 'render_reports_page']
+        );
+    }
+
+    private static function resolve_cashier_label(string $cashier_id): string
+    {
+        static $cache = [];
+        if ($cashier_id === '') {
+            return '—';
+        }
+        if (isset($cache[$cashier_id])) {
+            return $cache[$cashier_id];
+        }
+        $name = $cashier_id;
+        if (is_numeric($cashier_id)) {
+            $user = get_userdata((int) $cashier_id);
+            if ($user instanceof WP_User) {
+                $name = trim($user->first_name . ' ' . $user->last_name) ?: $user->display_name;
+            }
+        }
+        $cache[$cashier_id] = $name;
+        return $name;
     }
 
     public static function render_page(): void
@@ -102,8 +130,10 @@ class WooPOS_Admin_UI
             $role = ($_POST['woopos_role'] ?? '') === 'supervisor' ? 'supervisor' : 'cashier';
             $pin = trim((string) ($_POST['woopos_pin'] ?? ''));
 
-            if (!preg_match('/^\d{4,8}$/', $pin)) {
+            if ($pin !== '' && !preg_match('/^\d{4,8}$/', $pin)) {
                 echo '<div class="notice notice-error"><p>PIN must be 4 to 8 digits.</p></div>';
+            } elseif ($user_id <= 0 && $pin === '') {
+                echo '<div class="notice notice-error"><p>PIN is required when creating a new cashier.</p></div>';
             } else {
                 if ($user_id <= 0) {
                     if ($surname === '' || $othernames === '') {
@@ -143,15 +173,19 @@ class WooPOS_Admin_UI
                 }
 
                 if ($user_id > 0) {
-                    $salt = 'hmac-sha256:' . bin2hex(random_bytes(16));
-                    $verifier = hash_hmac('sha256', $pin . ':' . $secret, $salt);
                     update_user_meta($user_id, '_woopos_role', $role);
-                    update_user_meta($user_id, '_woopos_status', 'active');
+                    if (!get_user_meta($user_id, '_woopos_status', true)) {
+                        update_user_meta($user_id, '_woopos_status', 'active');
+                    }
                     if ($phone !== '') {
                         update_user_meta($user_id, '_woopos_phone', $phone);
                     }
-                    update_user_meta($user_id, '_woopos_offline_salt', $salt);
-                    update_user_meta($user_id, '_woopos_offline_verifier', $verifier);
+                    if ($pin !== '') {
+                        $salt = 'hmac-sha256:' . bin2hex(random_bytes(16));
+                        $verifier = hash_hmac('sha256', $pin . ':' . $secret, $salt);
+                        update_user_meta($user_id, '_woopos_offline_salt', $salt);
+                        update_user_meta($user_id, '_woopos_offline_verifier', $verifier);
+                    }
                     echo '<div class="notice notice-success"><p>POS cashier saved. Click Sync on the desktop terminal to pull updated cashiers.</p></div>';
                 }
             }
@@ -196,30 +230,39 @@ class WooPOS_Admin_UI
                 $next_st = $c_status === 'active' ? 'revoked' : 'active';
                 $btn_lbl = $c_status === 'active' ? 'Revoke' : 'Activate';
                 echo '<tr><td>' . esc_html((string) $u->ID) . '</td><td>' . esc_html($c_name) . '</td><td>' . esc_html($c_phone ?: '—') . '</td><td>' . esc_html($c_role) . '</td><td>' . esc_html($c_status) . '</td><td>';
-                echo '<form method="post" style="display:inline;">';
+                echo '<form method="post" style="display:inline;margin-right:6px;">';
                 wp_nonce_field('woopos_toggle_cashier_action');
                 echo '<input type="hidden" name="woopos_toggle_cashier_id" value="' . esc_attr((string) $u->ID) . '" />';
                 echo '<input type="hidden" name="woopos_next_status" value="' . esc_attr($next_st) . '" />';
                 echo '<button type="submit" class="button button-small">' . esc_html($btn_lbl) . '</button>';
-                echo '</form></td></tr>';
+                echo '</form>';
+                echo '<a class="button button-small" href="' . esc_url(admin_url('admin.php?page=woopos-connector&edit_user=' . $u->ID)) . '">Edit</a>';
+                echo '</td></tr>';
             }
         }
         echo '</tbody></table>';
 
-        echo '<h3>Add / Update POS Cashier</h3>';
+        $edit_uid = isset($_GET['edit_user']) ? (int) $_GET['edit_user'] : 0;
+        $edit_user = $edit_uid > 0 ? get_userdata($edit_uid) : false;
+        $edit_surname = $edit_user instanceof WP_User ? (string) $edit_user->last_name : '';
+        $edit_othernames = $edit_user instanceof WP_User ? (string) $edit_user->first_name : '';
+        $edit_phone = $edit_user instanceof WP_User ? (string) get_user_meta($edit_user->ID, '_woopos_phone', true) : '';
+        $edit_role = $edit_user instanceof WP_User ? (string) ($edit_user->get('_woopos_role') ?: 'cashier') : 'cashier';
+
+        echo '<h3>' . ($edit_user instanceof WP_User ? 'Edit POS Cashier #' . esc_html((string) $edit_user->ID) : 'Add / Update POS Cashier') . '</h3>';
         echo '<form method="post" style="max-width:520px;background:#fff;padding:14px;border:1px solid #ccd0d4;">';
         wp_nonce_field('woopos_save_cashier_action');
         echo '<table class="form-table"><tbody>';
         echo '<tr><th><label for="woopos_user_id">WordPress User</label></th><td><select name="woopos_user_id" id="woopos_user_id"><option value="0">— Create new cashier user —</option>';
         foreach ($all_users as $u) {
-            echo '<option value="' . esc_attr((string) $u->ID) . '">' . esc_html($u->display_name . ' (' . $u->user_login . ')') . '</option>';
+            echo '<option value="' . esc_attr((string) $u->ID) . '"' . selected($edit_uid, $u->ID, false) . '>' . esc_html($u->display_name . ' (' . $u->user_login . ')') . '</option>';
         }
         echo '</select></td></tr>';
-        echo '<tr><th><label for="woopos_surname">Surname</label></th><td><input type="text" name="woopos_surname" id="woopos_surname" class="regular-text" placeholder="e.g. Mensah" /></td></tr>';
-        echo '<tr><th><label for="woopos_othernames">Other Names</label></th><td><input type="text" name="woopos_othernames" id="woopos_othernames" class="regular-text" placeholder="e.g. Ama" /></td></tr>';
-        echo '<tr><th><label for="woopos_phone">Phone</label></th><td><input type="text" name="woopos_phone" id="woopos_phone" class="regular-text" placeholder="e.g. 0240000001" /></td></tr>';
-        echo '<tr><th><label for="woopos_role">POS Role</label></th><td><select name="woopos_role" id="woopos_role"><option value="cashier">Cashier</option><option value="supervisor">Supervisor</option></select></td></tr>';
-        echo '<tr><th><label for="woopos_pin">POS PIN (4–8 digits)</label></th><td><input type="password" name="woopos_pin" id="woopos_pin" pattern="[0-9]{4,8}" required class="regular-text" /></td></tr>';
+        echo '<tr><th><label for="woopos_surname">Surname</label></th><td><input type="text" name="woopos_surname" id="woopos_surname" class="regular-text" value="' . esc_attr($edit_surname) . '" placeholder="e.g. Mensah" /></td></tr>';
+        echo '<tr><th><label for="woopos_othernames">Other Names</label></th><td><input type="text" name="woopos_othernames" id="woopos_othernames" class="regular-text" value="' . esc_attr($edit_othernames) . '" placeholder="e.g. Ama" /></td></tr>';
+        echo '<tr><th><label for="woopos_phone">Phone</label></th><td><input type="text" name="woopos_phone" id="woopos_phone" class="regular-text" value="' . esc_attr($edit_phone) . '" placeholder="e.g. 0240000001" /></td></tr>';
+        echo '<tr><th><label for="woopos_role">POS Role</label></th><td><select name="woopos_role" id="woopos_role"><option value="cashier"' . selected($edit_role, 'cashier', false) . '>Cashier</option><option value="supervisor"' . selected($edit_role, 'supervisor', false) . '>Supervisor</option></select></td></tr>';
+        echo '<tr><th><label for="woopos_pin">POS PIN (4–8 digits)</label></th><td><input type="password" name="woopos_pin" id="woopos_pin" pattern="[0-9]{4,8}"' . ($edit_uid > 0 ? ' placeholder="Leave blank to keep current PIN"' : ' required') . ' class="regular-text" /></td></tr>';
         echo '</tbody></table>';
         echo '<p><button type="submit" name="woopos_save_cashier" value="1" class="button button-primary">Save POS Cashier</button></p>';
         echo '</form>';
@@ -230,6 +273,158 @@ class WooPOS_Admin_UI
         } else {
             foreach ($conflicts as $row) {
                 echo '<tr><td>' . esc_html((string) $row->id) . '</td><td>' . esc_html((string) $row->sale_id) . '</td><td>#' . esc_html((string) $row->wc_order_id) . '</td><td>' . esc_html((string) $row->conflict_type) . '</td><td>' . esc_html((string) $row->expected_value) . '</td><td>' . esc_html((string) $row->observed_value) . '</td><td>' . esc_html((string) $row->status) . '</td></tr>';
+            }
+        }
+        echo '</tbody></table></div>';
+    }
+
+    public static function render_reports_page(): void
+    {
+        global $wpdb;
+        $from_date = isset($_GET['from']) && preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) $_GET['from'])
+            ? (string) $_GET['from']
+            : gmdate('Y-m-d', strtotime('-30 days'));
+        $to_date = isset($_GET['to']) && preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) $_GET['to'])
+            ? (string) $_GET['to']
+            : gmdate('Y-m-d');
+        $terminal_filter = isset($_GET['terminal']) ? sanitize_text_field((string) $_GET['terminal']) : '';
+
+        $order_args = [
+            'limit' => 500,
+            'orderby' => 'date',
+            'order' => 'DESC',
+            'date_created' => $from_date . '...' . $to_date,
+            'meta_query' => [
+                [
+                    'key' => '_woopos_sale_id',
+                    'compare' => 'EXISTS',
+                ],
+            ],
+        ];
+        if ($terminal_filter !== '') {
+            $order_args['meta_query'][] = [
+                'key' => '_woopos_terminal_id',
+                'value' => $terminal_filter,
+            ];
+        }
+        $orders = wc_get_orders($order_args);
+
+        $gross_total = 0.0;
+        $tax_total = 0.0;
+        $cash_total = 0.0;
+        $momo_total = 0.0;
+        $cash_count = 0;
+        $momo_count = 0;
+        $by_cashier = [];
+
+        foreach ($orders as $order) {
+            if (!($order instanceof WC_Order)) {
+                continue;
+            }
+            $total = (float) $order->get_total();
+            $tax = (float) $order->get_total_tax();
+            $method = strtoupper((string) $order->get_meta('_woopos_payment_method'));
+            if ($method === '') {
+                $method = $order->get_payment_method() === 'momo' ? 'MOMO' : 'CASH';
+            }
+            $cid = (string) $order->get_meta('_woopos_cashier_id');
+            $cname = (string) $order->get_meta('_woopos_cashier_name');
+            if ($cname === '') {
+                $cname = self::resolve_cashier_label($cid);
+            }
+
+            $gross_total += $total;
+            $tax_total += $tax;
+            if ($method === 'MOMO') {
+                $momo_total += $total;
+                $momo_count++;
+            } else {
+                $cash_total += $total;
+                $cash_count++;
+            }
+
+            $key = $cid !== '' ? $cid : $cname;
+            if (!isset($by_cashier[$key])) {
+                $by_cashier[$key] = [
+                    'name' => $cname,
+                    'orders' => 0,
+                    'cash' => 0.0,
+                    'momo' => 0.0,
+                    'gross' => 0.0,
+                ];
+            }
+            $by_cashier[$key]['orders']++;
+            $by_cashier[$key]['gross'] += $total;
+            if ($method === 'MOMO') {
+                $by_cashier[$key]['momo'] += $total;
+            } else {
+                $by_cashier[$key]['cash'] += $total;
+            }
+        }
+
+        $shifts_table = $wpdb->prefix . 'woopos_shifts';
+        $audit_table = $wpdb->prefix . 'woopos_audit_logs';
+        $conflicts_table = $wpdb->prefix . 'woopos_conflicts';
+
+        $shifts_sql = $terminal_filter !== ''
+            ? $wpdb->prepare("SELECT * FROM {$shifts_table} WHERE terminal_id = %s ORDER BY opened_at DESC LIMIT 100", $terminal_filter)
+            : "SELECT * FROM {$shifts_table} ORDER BY opened_at DESC LIMIT 100";
+        $shifts = $wpdb->get_results($shifts_sql);
+
+        $audits_sql = $terminal_filter !== ''
+            ? $wpdb->prepare("SELECT * FROM {$audit_table} WHERE terminal_id = %s ORDER BY created_at DESC LIMIT 100", $terminal_filter)
+            : "SELECT * FROM {$audit_table} ORDER BY created_at DESC LIMIT 100";
+        $audits = $wpdb->get_results($audits_sql);
+
+        $open_conflicts = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$conflicts_table} WHERE status = 'NEEDS_PHYSICAL_AUDIT'");
+
+        echo '<div class="wrap"><h1>WooPOS Reports</h1>';
+        echo '<form method="get" style="display:flex;gap:10px;align-items:end;margin:12px 0 18px;flex-wrap:wrap;">';
+        echo '<input type="hidden" name="page" value="woopos-reports" />';
+        echo '<label>From<br><input type="date" name="from" value="' . esc_attr($from_date) . '" /></label>';
+        echo '<label>To<br><input type="date" name="to" value="' . esc_attr($to_date) . '" /></label>';
+        echo '<label>Terminal<br><input type="text" name="terminal" value="' . esc_attr($terminal_filter) . '" placeholder="All terminals" /></label>';
+        echo '<button type="submit" class="button button-primary">Apply Filter</button>';
+        echo '</form>';
+
+        echo '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-bottom:20px;">';
+        echo '<div style="background:#fff;border:1px solid #ccd0d4;padding:12px;"><strong>POS Gross Sales</strong><div style="font-size:20px;margin-top:4px;">' . esc_html(number_format($gross_total, 2)) . '</div><small>' . esc_html((string) count($orders)) . ' orders</small></div>';
+        echo '<div style="background:#fff;border:1px solid #ccd0d4;padding:12px;"><strong>Cash Sales</strong><div style="font-size:20px;margin-top:4px;">' . esc_html(number_format($cash_total, 2)) . '</div><small>' . esc_html((string) $cash_count) . ' orders</small></div>';
+        echo '<div style="background:#fff;border:1px solid #ccd0d4;padding:12px;"><strong>Mobile Money Sales</strong><div style="font-size:20px;margin-top:4px;">' . esc_html(number_format($momo_total, 2)) . '</div><small>' . esc_html((string) $momo_count) . ' orders</small></div>';
+        echo '<div style="background:#fff;border:1px solid #ccd0d4;padding:12px;"><strong>Taxes Collected</strong><div style="font-size:20px;margin-top:4px;">' . esc_html(number_format($tax_total, 2)) . '</div><small>NHIL + GETFund + VAT</small></div>';
+        echo '<div style="background:#fff;border:1px solid #ccd0d4;padding:12px;"><strong>Open Sync Conflicts</strong><div style="font-size:20px;margin-top:4px;">' . esc_html((string) $open_conflicts) . '</div><small>' . esc_html((string) count($shifts)) . ' synced shifts</small></div>';
+        echo '</div>';
+
+        echo '<h2>Sales by Cashier</h2>';
+        echo '<table class="widefat striped" style="margin-bottom:20px;"><thead><tr><th>Cashier</th><th>Orders</th><th>Cash</th><th>Mobile Money</th><th>Gross Total</th></tr></thead><tbody>';
+        if (empty($by_cashier)) {
+            echo '<tr><td colspan="5">No POS orders in the selected range.</td></tr>';
+        } else {
+            foreach ($by_cashier as $row) {
+                echo '<tr><td>' . esc_html($row['name']) . '</td><td>' . esc_html((string) $row['orders']) . '</td><td>' . esc_html(number_format($row['cash'], 2)) . '</td><td>' . esc_html(number_format($row['momo'], 2)) . '</td><td><strong>' . esc_html(number_format($row['gross'], 2)) . '</strong></td></tr>';
+            }
+        }
+        echo '</tbody></table>';
+
+        echo '<h2>Synced Shifts / Z-Reports</h2>';
+        echo '<table class="widefat striped" style="margin-bottom:20px;"><thead><tr><th>Shift ID</th><th>Terminal</th><th>Cashier</th><th>Opening Float</th><th>Cash Paid Out</th><th>Closing Cash</th><th>Opened</th><th>Closed</th></tr></thead><tbody>';
+        if (empty($shifts)) {
+            echo '<tr><td colspan="8">No synced shifts recorded yet.</td></tr>';
+        } else {
+            foreach ($shifts as $s) {
+                $closing = $s->closing_cash_minor !== null ? number_format(((int) $s->closing_cash_minor) / 100, 2) : 'Open';
+                echo '<tr><td><code>' . esc_html(substr((string) $s->id, 0, 8)) . '</code></td><td>' . esc_html((string) $s->terminal_id) . '</td><td>' . esc_html(self::resolve_cashier_label((string) $s->cashier_id)) . '</td><td>' . esc_html(number_format(((int) $s->opening_float_minor) / 100, 2)) . '</td><td>' . esc_html(number_format(((int) $s->cash_paid_out_minor) / 100, 2)) . '</td><td>' . esc_html($closing) . '</td><td>' . esc_html((string) $s->opened_at) . '</td><td>' . esc_html((string) ($s->closed_at ?: '—')) . '</td></tr>';
+            }
+        }
+        echo '</tbody></table>';
+
+        echo '<h2>POS Audit Trail (Latest 100)</h2>';
+        echo '<table class="widefat striped"><thead><tr><th>Time</th><th>Terminal</th><th>Actor</th><th>Action</th><th>Details</th></tr></thead><tbody>';
+        if (empty($audits)) {
+            echo '<tr><td colspan="5">No synced audit events recorded yet.</td></tr>';
+        } else {
+            foreach ($audits as $a) {
+                echo '<tr><td>' . esc_html((string) $a->created_at) . '</td><td>' . esc_html((string) $a->terminal_id) . '</td><td>' . esc_html(self::resolve_cashier_label((string) $a->actor_id)) . '</td><td><code>' . esc_html((string) $a->action) . '</code></td><td><code>' . esc_html(substr((string) ($a->payload ?? ''), 0, 180)) . '</code></td></tr>';
             }
         }
         echo '</tbody></table></div>';

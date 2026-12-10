@@ -136,6 +136,11 @@ export class OutboxWorker {
           this.db.prepare("UPDATE local_audit_logs SET sync_status = 'SYNCED' WHERE id = ?").run(aggregateId);
           this.db.prepare("UPDATE outbox_events SET status = 'SYNCED', locked_until = NULL WHERE id = ?").run(id);
           synced++;
+        } else if (eventType === 'CASHIER_SYNC') {
+          const payload = JSON.parse(String(ev.payload)) as Record<string, unknown>;
+          await this.connector.syncCashier(payload);
+          this.db.prepare("UPDATE outbox_events SET status = 'SYNCED', locked_until = NULL WHERE id = ?").run(id);
+          synced++;
         } else {
           // Unknown event type: quarantine and surface to operator instead of marking SYNCED.
           this.db.prepare("UPDATE outbox_events SET status = 'QUARANTINED', locked_until = NULL WHERE id = ?").run(id);
@@ -256,5 +261,65 @@ export class OutboxWorker {
       // Refund polling is best-effort when offline.
     }
     return count;
+  }
+
+  /**
+   * Flushes any local shifts and audit logs still marked PENDING to WordPress (/shifts and /audit).
+   */
+  async syncPendingShiftsAndAudits(terminalId: string): Promise<{ shiftsSynced: number; auditsSynced: number }> {
+    let shiftsSynced = 0;
+    let auditsSynced = 0;
+
+    const pendingShifts = this.db
+      .prepare(
+        `SELECT id, terminal_id, cashier_id, opening_float_minor, cash_paid_out_minor, closing_cash_minor, opened_at, closed_at
+         FROM local_shifts WHERE sync_status != 'SYNCED' ORDER BY opened_at ASC LIMIT 25`,
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    for (const s of pendingShifts) {
+      await this.connector.syncShift({
+        id: String(s.id),
+        terminalId: String(s.terminal_id || terminalId),
+        cashierId: String(s.cashier_id),
+        openingFloatMinor: Number(s.opening_float_minor ?? 0),
+        cashPaidOutMinor: Number(s.cash_paid_out_minor ?? 0),
+        closingCashMinor: s.closing_cash_minor === null ? null : Number(s.closing_cash_minor),
+        openedAt: String(s.opened_at),
+        closedAt: s.closed_at ? String(s.closed_at) : null,
+      });
+      this.db.prepare("UPDATE local_shifts SET sync_status = 'SYNCED' WHERE id = ?").run(String(s.id));
+      shiftsSynced++;
+    }
+
+    const pendingAudits = this.db
+      .prepare(
+        `SELECT id, actor_id, action, payload, created_at
+         FROM local_audit_logs WHERE sync_status != 'SYNCED' ORDER BY created_at ASC LIMIT 50`,
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    for (const a of pendingAudits) {
+      let parsedPayload: unknown = null;
+      if (a.payload) {
+        try {
+          parsedPayload = JSON.parse(String(a.payload));
+        } catch {
+          parsedPayload = String(a.payload);
+        }
+      }
+      await this.connector.syncAudit({
+        id: String(a.id),
+        terminalId,
+        actorId: String(a.actor_id),
+        action: String(a.action),
+        payload: parsedPayload,
+        createdAt: String(a.created_at),
+      });
+      this.db.prepare("UPDATE local_audit_logs SET sync_status = 'SYNCED' WHERE id = ?").run(String(a.id));
+      auditsSynced++;
+    }
+
+    return { shiftsSynced, auditsSynced };
   }
 }
