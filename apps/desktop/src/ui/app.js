@@ -319,6 +319,9 @@ async function refreshState() {
   for (const el of document.querySelectorAll('[data-supervisor-only]')) {
     el.hidden = !isSupervisor;
   }
+  if (isSupervisor) {
+    loadBackups().catch(() => {});
+  }
   const activeTabBtn = document.querySelector('.tab-btn.is-active');
   if (!isSupervisor && activeTabBtn?.hasAttribute('data-supervisor-only')) {
     document.querySelector('.tab-btn[data-tab="register"]')?.click();
@@ -1324,6 +1327,17 @@ for (const btn of document.querySelectorAll('.tab-btn')) {
   });
 }
 
+for (const sBtn of document.querySelectorAll('.settings-nav-btn')) {
+  sBtn.addEventListener('click', () => {
+    const target = sBtn.dataset.settingsTab;
+    document.querySelectorAll('.settings-nav-btn').forEach((b) => b.classList.remove('is-active'));
+    document.querySelectorAll('.settings-panel').forEach((p) => p.classList.remove('is-active'));
+    sBtn.classList.add('is-active');
+    document.querySelector(`.settings-panel[data-settings-panel="${target}"]`)?.classList.add('is-active');
+    if (target === 'backups') loadBackups().catch(() => {});
+  });
+}
+
 // Search & barcode Enter
 const searchInput = document.getElementById('product-search');
 searchInput.addEventListener('input', () => renderProducts(searchInput.value));
@@ -1550,30 +1564,11 @@ document.getElementById('refresh-stock-movements-btn')?.addEventListener('click'
 });
 
 async function loadBackups() {
-  const tbody = document.getElementById('backups-tbody');
   const badge = document.getElementById('backup-integrity-badge');
-  if (!tbody || !state.activeCashier || !['supervisor', 'admin'].includes(state.activeCashier.role)) return;
+  if (!badge || !state.activeCashier || !['supervisor', 'admin'].includes(state.activeCashier.role)) return;
   const data = await api('/api/backups');
-  if (badge) {
-    badge.className = `badge ${data.integrityOk ? 'badge-ok' : 'badge-danger'}`;
-    badge.textContent = data.integrityOk ? 'OK (PRAGMA integrity_check)' : 'FAILED';
-  }
-  if (!data.backups || data.backups.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="3" class="empty-state">No backups created yet.</td></tr>';
-    return;
-  }
-  tbody.innerHTML = '';
-  for (const b of data.backups) {
-    const tr = document.createElement('tr');
-    const kb = Math.max(1, Math.round((b.sizeBytes || 0) / 1024));
-    tr.innerHTML = `
-      <td class="mono bk-name"></td>
-      <td class="mono">${kb} KB</td>
-      <td>${new Date(b.createdAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</td>
-    `;
-    tr.querySelector('.bk-name').textContent = b.name;
-    tbody.appendChild(tr);
-  }
+  badge.className = `badge ${data.integrityOk ? 'badge-ok' : 'badge-danger'}`;
+  badge.textContent = data.integrityOk ? 'OK (PRAGMA integrity_check)' : 'FAILED';
 }
 
 document.getElementById('refresh-backups-btn')?.addEventListener('click', () => {
@@ -1581,12 +1576,76 @@ document.getElementById('refresh-backups-btn')?.addEventListener('click', () => 
 });
 
 document.getElementById('backup-now-btn')?.addEventListener('click', async () => {
+  const passEl = document.getElementById('backup-export-passphrase');
+  const passphrase = passEl?.value || '';
+  if (passphrase.length < 8) {
+    showToast('Enter an encryption passphrase of at least 8 characters.');
+    return;
+  }
   try {
-    const res = await api('/api/backups', { method: 'POST', body: JSON.stringify({}) });
-    showToast(`Backup created: ${res.fileName} (Integrity: ${res.integrityOk ? 'OK' : 'FAILED'})`);
-    await loadBackups();
+    const res = await fetch('/api/backups/export', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(state.csrfToken ? { 'X-CSRF-Token': state.csrfToken } : {}),
+      },
+      body: JSON.stringify({ passphrase }),
+    });
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      throw new Error(errBody.error || `Export failed (${res.status})`);
+    }
+    const blob = await res.blob();
+    const fileName = res.headers.get('X-Backup-Filename') || `woopos-backup-${Date.now()}.wooposbak`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    if (passEl) passEl.value = '';
+    showToast(`Encrypted backup downloaded: ${fileName}`);
   } catch (err) {
-    showToast(err.message || 'Backup failed');
+    showToast(err.message || 'Backup export failed');
+  }
+});
+
+document.getElementById('backup-restore-upload-btn')?.addEventListener('click', async () => {
+  const fileEl = document.getElementById('backup-restore-file');
+  const passEl = document.getElementById('backup-restore-passphrase');
+  const file = fileEl?.files?.[0];
+  const passphrase = passEl?.value || '';
+  if (!file) {
+    showToast('Select an encrypted .wooposbak file to restore.');
+    return;
+  }
+  if (!passphrase) {
+    showToast('Enter the passphrase for this encrypted backup.');
+    return;
+  }
+  if (!confirm(`Restore database from ${file.name}? Current local data will be replaced after you restart WooPOS.`)) {
+    return;
+  }
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let binary = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    }
+    const dataBase64 = btoa(binary);
+    await api('/api/backups/restore-upload', {
+      method: 'POST',
+      body: JSON.stringify({ fileName: file.name, dataBase64, passphrase }),
+    });
+    if (fileEl) fileEl.value = '';
+    if (passEl) passEl.value = '';
+    showToast(`Encrypted backup staged from ${file.name}. Restart WooPOS now to apply it.`);
+  } catch (err) {
+    showToast(err.message || 'Restore failed');
   }
 });
 

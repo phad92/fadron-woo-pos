@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openPosDatabase } from '../local-db/schema.js';
@@ -24,6 +25,15 @@ loadEnvFiles([
 ]);
 const cfg = resolveRuntimeConfig(process.env);
 const dbPath = process.env.WOOPOS_DB_PATH ?? path.resolve(__dirname, '../../woopos-local.sqlite');
+const pendingRestorePath = `${dbPath}.pending-restore`;
+if (fs.existsSync(pendingRestorePath)) {
+  for (const suffix of ['-wal', '-shm']) {
+    if (fs.existsSync(`${dbPath}${suffix}`)) {
+      fs.unlinkSync(`${dbPath}${suffix}`);
+    }
+  }
+  fs.renameSync(pendingRestorePath, dbPath);
+}
 const logger = createPosLogger(path.join(path.dirname(dbPath), 'logs'));
 const { protector, printer, graClient } = createRuntimeAdapters(cfg);
 
@@ -152,6 +162,7 @@ const server = createPosUiServer({
   terminalSecret: cfg.hmacSecret,
   terminalId: cfg.terminalId,
   uiDir,
+  dbPath,
   backupDir: path.join(path.dirname(dbPath), 'backups'),
   logger,
   getPrinterSettings: () => printerSettings,

@@ -696,82 +696,106 @@
 
     <!-- DEDICATED SETTINGS VIEW -->
     <main class="view" id="view-settings">
-      <div class="settings-grid">
-        <section class="panel">
-          <h2>Shop &amp; Auto-Sync Settings</h2>
-          <p class="muted">Configure receipt header details and background sync intervals (Supervisor/Admin only).</p>
-          <form id="sync-settings-form" class="form-grid">
-            <label>Shop Name (Receipt Header)
-              <input type="text" id="cfg-shop-name" value="WooPOS Ghana" required />
-            </label>
-            <label>Shop GRA TIN
-              <input type="text" id="cfg-shop-tin" value="C0001234567" />
-            </label>
-            <label>Cashier Cash-Out Limit Without Supervisor (GHS)
-              <input type="number" id="cfg-paidout-limit" step="0.01" min="0" value="50.00" required />
-            </label>
-            <label class="checkbox-row">
-              <input type="checkbox" id="cfg-auto-sync" checked />
-              Enable Background Auto-Sync
-            </label>
-            <label>Outbox Order Sync Interval (seconds)
-              <input type="number" id="cfg-outbox-sec" min="10" max="3600" value="30" required />
-            </label>
-            <label>Catalogue Sync Interval (minutes)
-              <input type="number" id="cfg-catalogue-min" min="1" max="1440" value="5" required />
-            </label>
-            <button type="submit" class="btn btn-primary">Save Shop &amp; Sync Settings</button>
-          </form>
-        </section>
+      <div class="settings-layout">
+        <aside class="settings-nav" aria-label="Settings sections">
+          <button type="button" class="settings-nav-btn is-active" data-settings-tab="shop">Shop &amp; Auto-Sync</button>
+          <button type="button" class="settings-nav-btn" data-settings-tab="sync">WooCommerce Sync</button>
+          <button type="button" class="settings-nav-btn" data-settings-tab="checklist">Terminal Checklist</button>
+          <button type="button" class="settings-nav-btn supervisor-only" data-supervisor-only data-settings-tab="backups">Backups &amp; Integrity</button>
+        </aside>
 
-        <section class="panel">
-          <h2>WooCommerce Sync Connection</h2>
-          <p class="muted">Products in, completed cash orders out. Keys are encrypted at rest on this till (Supervisor/Admin only).</p>
-          <form id="connector-form" class="form-grid">
-            <label>Store WordPress URL
-              <input type="url" id="cfg-wp-url" placeholder="https://shop.example.com or http://localhost:8887" required />
-            </label>
-            <label>Terminal HMAC Sync Key
-              <input type="password" id="cfg-wp-secret" placeholder="Enter terminal HMAC secret" autocomplete="off" />
-            </label>
-            <div class="card-actions">
-              <button type="submit" class="btn btn-primary">Save Sync Settings</button>
-              <button type="button" class="btn btn-ghost" id="test-connection-btn">Test Connection</button>
-            </div>
-          </form>
-        </section>
+        <div class="settings-panels">
+          <section class="panel settings-panel is-active" data-settings-panel="shop">
+            <h2>Shop &amp; Auto-Sync Settings</h2>
+            <p class="muted">Configure receipt header details and background sync intervals (Supervisor/Admin only).</p>
+            <form id="sync-settings-form" class="form-grid">
+              <label>Shop Name (Receipt Header)
+                <input type="text" id="cfg-shop-name" value="WooPOS Ghana" required />
+              </label>
+              <label>Shop GRA TIN
+                <input type="text" id="cfg-shop-tin" value="C0001234567" />
+              </label>
+              <label>Cashier Cash-Out Limit Without Supervisor (GHS)
+                <input type="number" id="cfg-paidout-limit" step="0.01" min="0" value="50.00" required />
+              </label>
+              <label class="checkbox-row">
+                <input type="checkbox" id="cfg-auto-sync" checked />
+                Enable Background Auto-Sync
+              </label>
+              <label>Outbox Order Sync Interval (seconds)
+                <input type="number" id="cfg-outbox-sec" min="10" max="3600" value="30" required />
+              </label>
+              <label>Catalogue Sync Interval (minutes)
+                <input type="number" id="cfg-catalogue-min" min="1" max="1440" value="5" required />
+              </label>
+              <button type="submit" class="btn btn-primary">Save Shop &amp; Sync Settings</button>
+            </form>
+          </section>
 
-        <section class="panel">
-          <h2>Guided Terminal Setup Checklist</h2>
-          <p class="muted">Confirm terminal readiness before starting live counter sales.</p>
-          <ul class="setup-checklist" id="setup-checklist"></ul>
-        </section>
+          <section class="panel settings-panel" data-settings-panel="sync">
+            <h2>WooCommerce Sync Connection</h2>
+            <p class="muted">Products in, completed cash orders out. Keys are encrypted at rest on this till (Supervisor/Admin only).</p>
+            <form id="connector-form" class="form-grid">
+              <label>Store WordPress URL
+                <input type="url" id="cfg-wp-url" placeholder="https://shop.example.com or http://localhost:8887" required />
+              </label>
+              <label>Terminal HMAC Sync Key
+                <input type="password" id="cfg-wp-secret" placeholder="Enter terminal HMAC secret" autocomplete="off" />
+              </label>
+              <div class="card-actions">
+                <button type="submit" class="btn btn-primary">Save Sync Settings</button>
+                <button type="button" class="btn btn-ghost" id="test-connection-btn">Test Connection</button>
+              </div>
+            </form>
+          </section>
 
-        <section class="panel supervisor-only" id="backups-panel">
-          <div class="panel-head">
-            <div>
-              <h2>Database Backups &amp; Integrity</h2>
-              <p class="muted">Online SQLite WAL backups run automatically on shift close (30 retained).</p>
+          <section class="panel settings-panel" data-settings-panel="checklist">
+            <h2>Guided Terminal Setup Checklist</h2>
+            <p class="muted">Confirm terminal readiness before starting live counter sales.</p>
+            <ul class="setup-checklist" id="setup-checklist"></ul>
+          </section>
+
+          <section class="panel settings-panel supervisor-only" data-supervisor-only data-settings-panel="backups" id="backups-panel">
+            <div class="panel-head">
+              <div>
+                <h2>Database Backups &amp; Integrity</h2>
+                <p class="muted">Backups are encrypted (AES-256-GCM) and downloaded directly — no backup files are kept on the server.</p>
+              </div>
+              <div class="panel-actions">
+                <button type="button" class="btn btn-ghost btn-sm" id="refresh-backups-btn">Refresh</button>
+              </div>
             </div>
-            <div class="panel-actions">
-              <button type="button" class="btn btn-primary btn-sm" id="backup-now-btn">Backup Now</button>
-              <button type="button" class="btn btn-ghost btn-sm" id="refresh-backups-btn">Refresh</button>
+            <div class="backup-status-row">
+              <span class="muted">Integrity check:</span>
+              <span class="badge badge-ok" id="backup-integrity-badge">Checking...</span>
             </div>
-          </div>
-          <p class="muted">Integrity check: <span class="badge badge-ok" id="backup-integrity-badge">Checking...</span></p>
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Backup File</th>
-                  <th>Size</th>
-                  <th>Created</th>
-                </tr>
-              </thead>
-              <tbody id="backups-tbody"></tbody>
-            </table>
-          </div>
-        </section>
+            <div class="backup-blocks">
+              <div class="backup-block form-grid">
+                <h3>Download Encrypted Backup</h3>
+                <p class="muted">Create a point-in-time snapshot encrypted with your passphrase.</p>
+                <label>Encryption Passphrase (min 8 chars)
+                  <input id="backup-export-passphrase" type="password" autocomplete="new-password" placeholder="Enter passphrase to encrypt download" />
+                </label>
+                <div class="card-actions">
+                  <button type="button" class="btn btn-primary" id="backup-now-btn">Download Encrypted Backup</button>
+                </div>
+              </div>
+              <div class="backup-block form-grid">
+                <h3>Restore from Encrypted Backup</h3>
+                <p class="muted">Upload a <span class="mono">.wooposbak</span> file and enter its passphrase to stage a restore.</p>
+                <label>Encrypted Backup File (.wooposbak)
+                  <input id="backup-restore-file" type="file" accept=".wooposbak" />
+                </label>
+                <label>Backup Passphrase
+                  <input id="backup-restore-passphrase" type="password" autocomplete="current-password" placeholder="Enter backup passphrase" />
+                </label>
+                <div class="card-actions">
+                  <button type="button" class="btn btn-ghost" id="backup-restore-upload-btn">Upload &amp; Restore</button>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
       </div>
     </main>
   </div>

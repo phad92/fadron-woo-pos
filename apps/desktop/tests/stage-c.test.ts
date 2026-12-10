@@ -1547,6 +1547,7 @@ describe('Stage C Offline Financial Integrity Tests (P1-01, P1-03..P1-06, P1-09)
       terminalSecret: secret,
       terminalId: 'till-1',
       uiDir: path.resolve('src/ui'),
+      dbPath: path.join(dir, 'pos.sqlite'),
       backupDir,
       getPrinterSettings: () => settings,
       updatePrinterSettings: (next) => {
@@ -1579,25 +1580,38 @@ describe('Stage C Offline Financial Integrity Tests (P1-01, P1-03..P1-06, P1-09)
       assert.equal((await fetch(`${base}/api/backups`, { headers: { Cookie: c1.cookie } })).status, 403);
       assert.equal(
         (
-          await fetch(`${base}/api/backups`, {
+          await fetch(`${base}/api/backups/export`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Origin: base, Cookie: c1.cookie, 'X-CSRF-Token': c1.csrfToken },
-            body: JSON.stringify({}),
+            body: JSON.stringify({ passphrase: 'strong-passphrase' }),
           })
         ).status,
         403,
       );
 
       const sup = await loginAs('sup-1', '9999');
-      const createRes = await fetch(`${base}/api/backups`, {
+      assert.equal(
+        (
+          await fetch(`${base}/api/backups/export`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Origin: base, Cookie: sup.cookie, 'X-CSRF-Token': sup.csrfToken },
+            body: JSON.stringify({ passphrase: 'short' }),
+          })
+        ).status,
+        400,
+      );
+
+      const exportRes = await fetch(`${base}/api/backups/export`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Origin: base, Cookie: sup.cookie, 'X-CSRF-Token': sup.csrfToken },
-        body: JSON.stringify({}),
+        body: JSON.stringify({ passphrase: 'strong-passphrase' }),
       });
-      assert.equal(createRes.status, 201);
-      const created = (await createRes.json()) as { fileName: string; integrityOk: boolean };
-      assert.equal(created.integrityOk, true);
-      assert.ok(fs.existsSync(path.join(backupDir, created.fileName)));
+      assert.equal(exportRes.status, 200);
+      assert.match(exportRes.headers.get('content-disposition') ?? '', /attachment; filename="woopos-backup-.*\.wooposbak"/);
+      const encryptedBuf = Buffer.from(await exportRes.arrayBuffer());
+      assert.equal(encryptedBuf.subarray(0, 10).toString('ascii'), 'WOOPOSBAK1');
+      assert.notEqual(encryptedBuf.subarray(0, 15).toString('ascii'), 'SQLite format 3');
+      assert.equal(fs.existsSync(backupDir), false);
 
       const openRes = await fetch(`${base}/api/shifts/open`, {
         method: 'POST',
@@ -1612,16 +1626,46 @@ describe('Stage C Offline Financial Integrity Tests (P1-01, P1-03..P1-06, P1-09)
         body: JSON.stringify({ closingCashMinor: 5000 }),
       });
       assert.equal(closeRes.status, 200);
-      const closed = (await closeRes.json()) as { backupFile?: string };
-      assert.ok(closed.backupFile);
-      assert.ok(fs.existsSync(path.join(backupDir, closed.backupFile)));
+      assert.equal(fs.existsSync(backupDir), false);
 
-      const listRes = (await (await fetch(`${base}/api/backups`, { headers: { Cookie: sup.cookie } })).json()) as {
+      const healthRes = (await (await fetch(`${base}/api/backups`, { headers: { Cookie: sup.cookie } })).json()) as {
         integrityOk: boolean;
-        backups: Array<{ name: string }>;
       };
-      assert.equal(listRes.integrityOk, true);
-      assert.ok(listRes.backups.length >= 1);
+      assert.equal(healthRes.integrityOk, true);
+
+      const dataBase64 = encryptedBuf.toString('base64');
+      assert.equal(
+        (
+          await fetch(`${base}/api/backups/restore-upload`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Origin: base, Cookie: c1.cookie, 'X-CSRF-Token': c1.csrfToken },
+            body: JSON.stringify({ fileName: 'test.wooposbak', dataBase64, passphrase: 'strong-passphrase' }),
+          })
+        ).status,
+        403,
+      );
+
+      assert.equal(
+        (
+          await fetch(`${base}/api/backups/restore-upload`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Origin: base, Cookie: sup.cookie, 'X-CSRF-Token': sup.csrfToken },
+            body: JSON.stringify({ fileName: 'test.wooposbak', dataBase64, passphrase: 'wrong-passphrase' }),
+          })
+        ).status,
+        400,
+      );
+
+      const restoreRes = await fetch(`${base}/api/backups/restore-upload`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base, Cookie: sup.cookie, 'X-CSRF-Token': sup.csrfToken },
+        body: JSON.stringify({ fileName: 'test.wooposbak', dataBase64, passphrase: 'strong-passphrase' }),
+      });
+      assert.equal(restoreRes.status, 200);
+      const restoreBody = (await restoreRes.json()) as { ok: boolean; restartRequired: boolean };
+      assert.equal(restoreBody.ok, true);
+      assert.equal(restoreBody.restartRequired, true);
+      assert.ok(fs.existsSync(`${path.join(dir, 'pos.sqlite')}.pending-restore`));
     } finally {
       await new Promise<void>((resolve) => uiServer.close(() => resolve()));
       db.close();

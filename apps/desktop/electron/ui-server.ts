@@ -1,13 +1,14 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { SqlitePosRepository, StockMovementType } from '../local-db/sqlite-repository.js';
 import type { CartItemInput, HardwareTestAction, PosController } from './ipc/pos-controller.js';
 import type { PrinterSettings } from './printing/escpos-receipt.js';
 import { deriveOfflinePinVerifier, type OfflineAuthService } from './security/offline-auth.js';
-import { createSqliteBackup } from './security/sqlite-backup.js';
+import { createEncryptedSqliteBackupBuffer, decryptSqliteBackupBuffer } from './security/sqlite-backup.js';
 import { createPosLogger, type PosLogger } from './logger.js';
 import { ConnectorHttpError } from './sync/connector-client.js';
 
@@ -21,6 +22,7 @@ export interface UiServerOptions {
   sessionIdleTimeoutMs?: number;
   now?: () => number;
   uiDir: string;
+  dbPath?: string;
   backupDir?: string;
   getPrinterSettings: () => PrinterSettings;
   updatePrinterSettings: (next: Partial<PrinterSettings>) => void;
@@ -56,13 +58,13 @@ interface PosSession {
   lastActivityAt: number;
 }
 
-function readJson(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+function readJson(req: http.IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     let raw = '';
     let size = 0;
     req.on('data', (chunk: Buffer | string) => {
       size += Buffer.byteLength(chunk);
-      if (size > MAX_BODY_BYTES) {
+      if (size > maxBytes) {
         req.destroy();
         reject(new Error('Request body too large'));
         return;
@@ -1205,17 +1207,7 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
         const body = await readJson(req);
         const z = opts.controller.closeShift(activeShiftId, auth.cashier.id, Number(body.closingCashMinor ?? 0));
         activeShiftId = null;
-        let backupFile: string | undefined;
-        if (opts.backupDir) {
-          try {
-            const dest = createSqliteBackup(opts.db, opts.backupDir, 30);
-            backupFile = path.basename(dest);
-            opts.repo.appendAuditLog(auth.cashier.id, 'BACKUP_CREATED', { trigger: 'SHIFT_CLOSE', fileName: backupFile });
-          } catch (err) {
-            logger.warn('SHIFT_CLOSE_BACKUP_FAILED', { error: err instanceof Error ? err.message : String(err) });
-          }
-        }
-        sendJson(res, 200, { ...z, ...(backupFile ? { backupFile } : {}) });
+        sendJson(res, 200, z);
         return;
       }
 
@@ -1223,42 +1215,69 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
         if (!requireSupervisor(req, res, 'GET /api/backups')) return;
         const integrityRow = opts.db.prepare('PRAGMA integrity_check(1)').get() as { integrity_check?: string } | undefined;
         const integrityOk = integrityRow?.integrity_check === 'ok';
-        const backups: Array<{ name: string; sizeBytes: number; createdAt: string }> = [];
-        if (opts.backupDir && fs.existsSync(opts.backupDir)) {
-          const files = fs
-            .readdirSync(opts.backupDir)
-            .filter((f) => f.startsWith('woopos-backup-') && f.endsWith('.sqlite'))
-            .sort()
-            .reverse();
-          for (const f of files.slice(0, 30)) {
-            const st = fs.statSync(path.join(opts.backupDir, f));
-            backups.push({ name: f, sizeBytes: st.size, createdAt: st.mtime.toISOString() });
-          }
-        }
-        sendJson(res, 200, { integrityOk, backupDir: opts.backupDir ?? null, backups });
+        sendJson(res, 200, { integrityOk });
         return;
       }
 
-      if (req.method === 'POST' && pathname === '/api/backups') {
-        const actor = requireSupervisor(req, res, 'POST /api/backups');
+      if (req.method === 'POST' && pathname === '/api/backups/export') {
+        const actor = requireSupervisor(req, res, 'POST /api/backups/export');
         if (!actor) return;
-        if (!opts.backupDir) {
-          sendJson(res, 400, { error: 'Backup directory is not configured.' });
+        const body = await readJson(req);
+        const passphrase = typeof body.passphrase === 'string' ? body.passphrase : '';
+        const { fileName, buffer } = createEncryptedSqliteBackupBuffer(opts.db, passphrase);
+        opts.repo.appendAuditLog(actor.id, 'BACKUP_EXPORTED', { fileName, sizeBytes: buffer.length, encrypted: true });
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Disposition': `attachment; filename="${fileName}"`,
+          'Content-Length': String(buffer.length),
+          'X-Backup-Filename': fileName,
+          'Cache-Control': 'no-store',
+        });
+        res.end(buffer);
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/backups/restore-upload') {
+        const actor = requireSupervisor(req, res, 'POST /api/backups/restore-upload');
+        if (!actor) return;
+        if (!opts.dbPath) {
+          sendJson(res, 400, { error: 'Backup restore is not configured on this server.' });
           return;
         }
-        const destPath = createSqliteBackup(opts.db, opts.backupDir, 30);
-        const checkDb = new DatabaseSync(destPath, { readOnly: true });
-        let integrityOk = false;
-        try {
-          const row = checkDb.prepare('PRAGMA integrity_check(1)').get() as { integrity_check?: string } | undefined;
-          integrityOk = row?.integrity_check === 'ok';
-        } finally {
-          checkDb.close();
+        const body = await readJson(req, 64 * 1024 * 1024);
+        const fileName = typeof body.fileName === 'string' ? path.basename(body.fileName.trim()) : 'uploaded.wooposbak';
+        const passphrase = typeof body.passphrase === 'string' ? body.passphrase : '';
+        const dataBase64 = typeof body.dataBase64 === 'string' ? body.dataBase64 : '';
+        if (!dataBase64 || !passphrase) {
+          throw new RangeError('Encrypted backup file and passphrase are required.');
         }
-        const st = fs.statSync(destPath);
-        const fileName = path.basename(destPath);
-        opts.repo.appendAuditLog(actor.id, 'BACKUP_CREATED', { trigger: 'MANUAL', fileName, integrityOk });
-        sendJson(res, 201, { fileName, sizeBytes: st.size, integrityOk });
+        const encryptedPayload = Buffer.from(dataBase64, 'base64');
+        const plainSqlite = decryptSqliteBackupBuffer(encryptedPayload, passphrase);
+        const tmpRestorePath = path.join(os.tmpdir(), `woopos-restore-${crypto.randomUUID()}.sqlite`);
+        try {
+          fs.writeFileSync(tmpRestorePath, plainSqlite);
+          const checkDb = new DatabaseSync(tmpRestorePath, { readOnly: true });
+          let integrityOk = false;
+          try {
+            const row = checkDb.prepare('PRAGMA integrity_check(1)').get() as { integrity_check?: string } | undefined;
+            integrityOk = row?.integrity_check === 'ok';
+          } finally {
+            checkDb.close();
+          }
+          if (!integrityOk) {
+            sendJson(res, 400, { error: 'Decrypted backup failed integrity check and cannot be restored.' });
+            return;
+          }
+          fs.copyFileSync(tmpRestorePath, `${opts.dbPath}.pending-restore`);
+        } finally {
+          try {
+            if (fs.existsSync(tmpRestorePath)) fs.unlinkSync(tmpRestorePath);
+          } catch {
+            // ignore cleanup error
+          }
+        }
+        opts.repo.appendAuditLog(actor.id, 'BACKUP_RESTORE_STAGED', { fileName, encrypted: true });
+        sendJson(res, 200, { ok: true, fileName, restartRequired: true });
         return;
       }
 
