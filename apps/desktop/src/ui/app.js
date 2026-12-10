@@ -1320,6 +1320,7 @@ for (const btn of document.querySelectorAll('.tab-btn')) {
     }
     if (btn.dataset.tab === 'shift') loadPaidOuts().catch(() => {});
     if (btn.dataset.tab === 'users') loadUsers();
+    if (btn.dataset.tab === 'settings') loadBackups().catch(() => {});
   });
 }
 
@@ -1546,6 +1547,47 @@ async function loadStockMovements() {
 
 document.getElementById('refresh-stock-movements-btn')?.addEventListener('click', () => {
   loadStockMovements().catch((err) => showToast(err.message));
+});
+
+async function loadBackups() {
+  const tbody = document.getElementById('backups-tbody');
+  const badge = document.getElementById('backup-integrity-badge');
+  if (!tbody || !state.activeCashier || !['supervisor', 'admin'].includes(state.activeCashier.role)) return;
+  const data = await api('/api/backups');
+  if (badge) {
+    badge.className = `badge ${data.integrityOk ? 'badge-ok' : 'badge-danger'}`;
+    badge.textContent = data.integrityOk ? 'OK (PRAGMA integrity_check)' : 'FAILED';
+  }
+  if (!data.backups || data.backups.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="3" class="empty-state">No backups created yet.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = '';
+  for (const b of data.backups) {
+    const tr = document.createElement('tr');
+    const kb = Math.max(1, Math.round((b.sizeBytes || 0) / 1024));
+    tr.innerHTML = `
+      <td class="mono bk-name"></td>
+      <td class="mono">${kb} KB</td>
+      <td>${new Date(b.createdAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</td>
+    `;
+    tr.querySelector('.bk-name').textContent = b.name;
+    tbody.appendChild(tr);
+  }
+}
+
+document.getElementById('refresh-backups-btn')?.addEventListener('click', () => {
+  loadBackups().catch((err) => showToast(err.message));
+});
+
+document.getElementById('backup-now-btn')?.addEventListener('click', async () => {
+  try {
+    const res = await api('/api/backups', { method: 'POST', body: JSON.stringify({}) });
+    showToast(`Backup created: ${res.fileName} (Integrity: ${res.integrityOk ? 'OK' : 'FAILED'})`);
+    await loadBackups();
+  } catch (err) {
+    showToast(err.message || 'Backup failed');
+  }
 });
 
 document.getElementById('sales-retry-quarantined-btn')?.addEventListener('click', async () => {

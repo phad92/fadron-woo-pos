@@ -2,11 +2,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
 import type { SqlitePosRepository, StockMovementType } from '../local-db/sqlite-repository.js';
 import type { CartItemInput, HardwareTestAction, PosController } from './ipc/pos-controller.js';
 import type { PrinterSettings } from './printing/escpos-receipt.js';
 import { deriveOfflinePinVerifier, type OfflineAuthService } from './security/offline-auth.js';
+import { createSqliteBackup } from './security/sqlite-backup.js';
 import { createPosLogger, type PosLogger } from './logger.js';
 import { ConnectorHttpError } from './sync/connector-client.js';
 
@@ -20,6 +21,7 @@ export interface UiServerOptions {
   sessionIdleTimeoutMs?: number;
   now?: () => number;
   uiDir: string;
+  backupDir?: string;
   getPrinterSettings: () => PrinterSettings;
   updatePrinterSettings: (next: Partial<PrinterSettings>) => void;
   getConnectorSettings?: () => { wpUrl: string | null; hasHmacSecret: boolean };
@@ -1203,7 +1205,60 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
         const body = await readJson(req);
         const z = opts.controller.closeShift(activeShiftId, auth.cashier.id, Number(body.closingCashMinor ?? 0));
         activeShiftId = null;
-        sendJson(res, 200, z);
+        let backupFile: string | undefined;
+        if (opts.backupDir) {
+          try {
+            const dest = createSqliteBackup(opts.db, opts.backupDir, 30);
+            backupFile = path.basename(dest);
+            opts.repo.appendAuditLog(auth.cashier.id, 'BACKUP_CREATED', { trigger: 'SHIFT_CLOSE', fileName: backupFile });
+          } catch (err) {
+            logger.warn('SHIFT_CLOSE_BACKUP_FAILED', { error: err instanceof Error ? err.message : String(err) });
+          }
+        }
+        sendJson(res, 200, { ...z, ...(backupFile ? { backupFile } : {}) });
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/api/backups') {
+        if (!requireSupervisor(req, res, 'GET /api/backups')) return;
+        const integrityRow = opts.db.prepare('PRAGMA integrity_check(1)').get() as { integrity_check?: string } | undefined;
+        const integrityOk = integrityRow?.integrity_check === 'ok';
+        const backups: Array<{ name: string; sizeBytes: number; createdAt: string }> = [];
+        if (opts.backupDir && fs.existsSync(opts.backupDir)) {
+          const files = fs
+            .readdirSync(opts.backupDir)
+            .filter((f) => f.startsWith('woopos-backup-') && f.endsWith('.sqlite'))
+            .sort()
+            .reverse();
+          for (const f of files.slice(0, 30)) {
+            const st = fs.statSync(path.join(opts.backupDir, f));
+            backups.push({ name: f, sizeBytes: st.size, createdAt: st.mtime.toISOString() });
+          }
+        }
+        sendJson(res, 200, { integrityOk, backupDir: opts.backupDir ?? null, backups });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/backups') {
+        const actor = requireSupervisor(req, res, 'POST /api/backups');
+        if (!actor) return;
+        if (!opts.backupDir) {
+          sendJson(res, 400, { error: 'Backup directory is not configured.' });
+          return;
+        }
+        const destPath = createSqliteBackup(opts.db, opts.backupDir, 30);
+        const checkDb = new DatabaseSync(destPath, { readOnly: true });
+        let integrityOk = false;
+        try {
+          const row = checkDb.prepare('PRAGMA integrity_check(1)').get() as { integrity_check?: string } | undefined;
+          integrityOk = row?.integrity_check === 'ok';
+        } finally {
+          checkDb.close();
+        }
+        const st = fs.statSync(destPath);
+        const fileName = path.basename(destPath);
+        opts.repo.appendAuditLog(actor.id, 'BACKUP_CREATED', { trigger: 'MANUAL', fileName, integrityOk });
+        sendJson(res, 201, { fileName, sizeBytes: st.size, integrityOk });
         return;
       }
 

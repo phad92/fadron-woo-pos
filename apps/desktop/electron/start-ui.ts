@@ -152,6 +152,7 @@ const server = createPosUiServer({
   terminalSecret: cfg.hmacSecret,
   terminalId: cfg.terminalId,
   uiDir,
+  backupDir: path.join(path.dirname(dbPath), 'backups'),
   logger,
   getPrinterSettings: () => printerSettings,
   updatePrinterSettings: (next) => {

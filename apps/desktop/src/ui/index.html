@@ -746,6 +746,32 @@
           <p class="muted">Confirm terminal readiness before starting live counter sales.</p>
           <ul class="setup-checklist" id="setup-checklist"></ul>
         </section>
+
+        <section class="panel supervisor-only" id="backups-panel">
+          <div class="panel-head">
+            <div>
+              <h2>Database Backups &amp; Integrity</h2>
+              <p class="muted">Online SQLite WAL backups run automatically on shift close (30 retained).</p>
+            </div>
+            <div class="panel-actions">
+              <button type="button" class="btn btn-primary btn-sm" id="backup-now-btn">Backup Now</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="refresh-backups-btn">Refresh</button>
+            </div>
+          </div>
+          <p class="muted">Integrity check: <span class="badge badge-ok" id="backup-integrity-badge">Checking...</span></p>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Backup File</th>
+                  <th>Size</th>
+                  <th>Created</th>
+                </tr>
+              </thead>
+              <tbody id="backups-tbody"></tbody>
+            </table>
+          </div>
+        </section>
       </div>
     </main>
   </div>

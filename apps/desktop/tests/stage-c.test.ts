@@ -1494,4 +1494,137 @@ describe('Stage C Offline Financial Integrity Tests (P1-01, P1-03..P1-06, P1-09)
       db.close();
     }
   });
+
+  it('Backups UI & shift-close auto-backup: enforces supervisor guard, verifies integrity, and auto-backups on shift close', async () => {
+    const dir = makeTempDir();
+    const backupDir = path.join(dir, 'backups');
+    const db = openPosDatabase(path.join(dir, 'pos.sqlite'));
+    const repo = new SqlitePosRepository(db);
+    const printer = new MemoryPrinterTransport();
+    const gra = new GraFiscalService(db, new MockGraEvatClient('accepted'));
+    const ctrl = new PosController(db, repo, gra, printer, () => DEFAULT_SETTINGS);
+    const secret = 'backup-secret';
+    const clock = new MonotonicClockGuard(repo, new InMemoryTestProtector());
+    const authService = new OfflineAuthService(db, clock, secret);
+
+    const exp = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+    repo.upsertCashiers(
+      [
+        {
+          id: 'c-1',
+          name: 'Ama Mensah',
+          surname: 'Mensah',
+          othernames: 'Ama',
+          phone: '0240000001',
+          role: 'cashier',
+          status: 'active',
+          offlineVerifier: deriveOfflinePinVerifier('1234', 's1', secret),
+          salt: 's1',
+          expiresAt: exp,
+        },
+        {
+          id: 'sup-1',
+          name: 'Kwame Boateng',
+          surname: 'Boateng',
+          othernames: 'Kwame',
+          phone: '0240000002',
+          role: 'supervisor',
+          status: 'active',
+          offlineVerifier: deriveOfflinePinVerifier('9999', 's2', secret),
+          salt: 's2',
+          expiresAt: exp,
+        },
+      ],
+      new Date().toISOString(),
+    );
+
+    let settings = { ...DEFAULT_SETTINGS };
+    const uiServer = createPosUiServer({
+      db,
+      repo,
+      controller: ctrl,
+      authService,
+      terminalSecret: secret,
+      terminalId: 'till-1',
+      uiDir: path.resolve('src/ui'),
+      backupDir,
+      getPrinterSettings: () => settings,
+      updatePrinterSettings: (next) => {
+        settings = { ...settings, ...next };
+      },
+    });
+    await new Promise<void>((resolve) => uiServer.listen(0, '127.0.0.1', () => resolve()));
+    const addr = uiServer.address();
+    assert.ok(addr && typeof addr === 'object');
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    const loginAs = async (cashierId: string, pin: string) => {
+      const s = await fetch(`${base}/api/state`);
+      const preCookie = s.headers.get('set-cookie')?.split(';')[0] ?? '';
+      const { csrfToken } = (await s.json()) as { csrfToken: string };
+      const r = await fetch(`${base}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base, Cookie: preCookie, 'X-CSRF-Token': csrfToken },
+        body: JSON.stringify({ cashierId, pin }),
+      });
+      assert.equal(r.status, 200);
+      const cookie = r.headers.get('set-cookie')?.split(';')[0] ?? '';
+      const s2 = await fetch(`${base}/api/state`, { headers: { Cookie: cookie } });
+      const { csrfToken: authedCsrf } = (await s2.json()) as { csrfToken: string };
+      return { cookie, csrfToken: authedCsrf };
+    };
+
+    try {
+      const c1 = await loginAs('c-1', '1234');
+      assert.equal((await fetch(`${base}/api/backups`, { headers: { Cookie: c1.cookie } })).status, 403);
+      assert.equal(
+        (
+          await fetch(`${base}/api/backups`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Origin: base, Cookie: c1.cookie, 'X-CSRF-Token': c1.csrfToken },
+            body: JSON.stringify({}),
+          })
+        ).status,
+        403,
+      );
+
+      const sup = await loginAs('sup-1', '9999');
+      const createRes = await fetch(`${base}/api/backups`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base, Cookie: sup.cookie, 'X-CSRF-Token': sup.csrfToken },
+        body: JSON.stringify({}),
+      });
+      assert.equal(createRes.status, 201);
+      const created = (await createRes.json()) as { fileName: string; integrityOk: boolean };
+      assert.equal(created.integrityOk, true);
+      assert.ok(fs.existsSync(path.join(backupDir, created.fileName)));
+
+      const openRes = await fetch(`${base}/api/shifts/open`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base, Cookie: sup.cookie, 'X-CSRF-Token': sup.csrfToken },
+        body: JSON.stringify({ openingFloatMinor: 5000 }),
+      });
+      assert.equal(openRes.status, 201);
+
+      const closeRes = await fetch(`${base}/api/shifts/close`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base, Cookie: sup.cookie, 'X-CSRF-Token': sup.csrfToken },
+        body: JSON.stringify({ closingCashMinor: 5000 }),
+      });
+      assert.equal(closeRes.status, 200);
+      const closed = (await closeRes.json()) as { backupFile?: string };
+      assert.ok(closed.backupFile);
+      assert.ok(fs.existsSync(path.join(backupDir, closed.backupFile)));
+
+      const listRes = (await (await fetch(`${base}/api/backups`, { headers: { Cookie: sup.cookie } })).json()) as {
+        integrityOk: boolean;
+        backups: Array<{ name: string }>;
+      };
+      assert.equal(listRes.integrityOk, true);
+      assert.ok(listRes.backups.length >= 1);
+    } finally {
+      await new Promise<void>((resolve) => uiServer.close(() => resolve()));
+      db.close();
+    }
+  });
 });
