@@ -109,6 +109,11 @@ class WooPOS_Admin_UI
             ]);
             if (!empty($matched) && $matched[0] instanceof WP_User) {
                 $user = $matched[0];
+            } else {
+                $by_login = get_user_by('login', $cashier_id);
+                if ($by_login instanceof WP_User) {
+                    $user = $by_login;
+                }
             }
         }
         if ($user instanceof WP_User) {
