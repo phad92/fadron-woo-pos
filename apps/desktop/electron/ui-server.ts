@@ -753,13 +753,40 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
         if (!auth) return;
         const isPrivileged = auth.cashier.role === 'supervisor' || auth.cashier.role === 'admin';
         const quarantinedRows = opts.db
-          .prepare("SELECT aggregate_id FROM outbox_events WHERE event_type = 'ORDER_CREATE' AND status = 'QUARANTINED'")
-          .all() as Array<{ aggregate_id: string }>;
+          .prepare("SELECT id, aggregate_id FROM outbox_events WHERE event_type = 'ORDER_CREATE' AND status = 'QUARANTINED'")
+          .all() as Array<{ id: string; aggregate_id: string }>;
         const quarantinedSaleIds = new Set(quarantinedRows.map((r) => r.aggregate_id));
-        const allSales = opts.repo.listSales().map((s) => ({
-          ...s,
-          syncStatus: quarantinedSaleIds.has(s.id) && s.syncStatus !== 'SYNCED' ? ('QUARANTINED' as const) : s.syncStatus,
-        }));
+        const outboxToSale = new Map(quarantinedRows.map((r) => [r.id, r.aggregate_id]));
+        const quarantineReasons = new Map<string, string>();
+        if (quarantinedRows.length > 0) {
+          const auditRows = opts.db
+            .prepare(
+              `SELECT payload FROM local_audit_logs
+               WHERE action IN ('OUTBOX_MAX_RETRIES_QUARANTINED', 'OUTBOX_RETRY_FAILED')
+               ORDER BY created_at DESC LIMIT 200`,
+            )
+            .all() as Array<{ payload: string | null }>;
+          for (const row of auditRows) {
+            if (!row.payload) continue;
+            try {
+              const parsed = JSON.parse(row.payload) as { outboxId?: string; aggregateId?: string; error?: string };
+              const saleId = parsed.aggregateId ?? (parsed.outboxId ? outboxToSale.get(parsed.outboxId) : undefined);
+              if (saleId && parsed.error && !quarantineReasons.has(saleId)) {
+                quarantineReasons.set(saleId, parsed.error);
+              }
+            } catch {
+              // Ignore malformed audit JSON
+            }
+          }
+        }
+        const allSales = opts.repo.listSales().map((s) => {
+          const isQ = quarantinedSaleIds.has(s.id) && s.syncStatus !== 'SYNCED';
+          return {
+            ...s,
+            syncStatus: isQ ? ('QUARANTINED' as const) : s.syncStatus,
+            ...(isQ && quarantineReasons.has(s.id) ? { quarantineReason: quarantineReasons.get(s.id) } : {}),
+          };
+        });
         const sales = isPrivileged ? allSales : allSales.filter((s) => s.cashierId === auth.cashier.id);
         sendJson(res, 200, { sales });
         return;

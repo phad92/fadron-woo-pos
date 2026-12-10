@@ -611,7 +611,7 @@ function renderSalesTable() {
       <td class="mono">${s.receiptSeq}</td>
       <td class="mono">${s.receiptNumber}</td>
       <td class="mono">${fmt(s.totalMinor)}</td>
-      <td><span class="badge ${syncClass}">${s.syncStatus}</span></td>
+      <td class="sales-sync-cell"><span class="badge ${syncClass}">${s.syncStatus}</span></td>
       <td>${s.fiscalSdcId || s.fiscalStatus}</td>
       <td>${s.wcOrderId ? `#${s.wcOrderId}` : '—'}</td>
       <td>${new Date(s.createdAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</td>
@@ -621,6 +621,14 @@ function renderSalesTable() {
       </td>
     `;
     tr.querySelector('[data-act="preview"]').addEventListener('click', () => openReceiptPreview(s.id, false));
+    if (s.quarantineReason) {
+      const reasonEl = document.createElement('div');
+      reasonEl.className = 'muted';
+      reasonEl.style.cssText = 'font-size:11px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+      reasonEl.title = s.quarantineReason;
+      reasonEl.textContent = s.quarantineReason;
+      tr.querySelector('.sales-sync-cell')?.appendChild(reasonEl);
+    }
     tr.querySelector('[data-act="reprint"]').addEventListener('click', async () => {
       await api(`/api/sales/${s.id}/reprint`, { method: 'POST' });
       showToast(`Reprinted ${s.receiptNumber} (no drawer kick)`);

@@ -1302,7 +1302,13 @@ describe('Stage C Offline Financial Integrity Tests (P1-01, P1-03..P1-06, P1-09)
       items: [{ wcProductId: 10, variationId: 0, sku: 'SKU-010', name: 'Milk Carton', quantity: 1, unitPriceMinor: 1500 }],
       receivedMinor: 1500,
     });
-    db.prepare("UPDATE outbox_events SET status = 'QUARANTINED', attempts = 10 WHERE aggregate_id = ?").run(res.sale.id);
+    const outboxRow = db.prepare('SELECT id FROM outbox_events WHERE aggregate_id = ?').get(res.sale.id) as { id: string };
+    db.prepare("UPDATE outbox_events SET status = 'QUARANTINED', attempts = 10 WHERE id = ?").run(outboxRow.id);
+    repo.appendAuditLog('system', 'OUTBOX_MAX_RETRIES_QUARANTINED', {
+      outboxId: outboxRow.id,
+      eventType: 'ORDER_CREATE',
+      error: 'Product 98 not found in WooCommerce',
+    });
     db.prepare(
       "INSERT INTO outbox_events (id, event_type, aggregate_id, payload, status, attempts, next_attempt_at, created_at) VALUES ('unk-1', 'UNKNOWN_EVT', 'agg-1', '{}', 'QUARANTINED', 1, ?, ?)",
     ).run(new Date().toISOString(), new Date().toISOString());
@@ -1350,9 +1356,10 @@ describe('Stage C Offline Financial Integrity Tests (P1-01, P1-03..P1-06, P1-09)
     try {
       const c1 = await loginAs('c-1', '1234');
       const salesJson = (await (await fetch(`${base}/api/sales`, { headers: { Cookie: c1.cookie } })).json()) as {
-        sales: Array<{ id: string; syncStatus: string }>;
+        sales: Array<{ id: string; syncStatus: string; quarantineReason?: string }>;
       };
       assert.equal(salesJson.sales[0].syncStatus, 'QUARANTINED');
+      assert.equal(salesJson.sales[0].quarantineReason, 'Product 98 not found in WooCommerce');
 
       const c1Retry = await fetch(`${base}/api/sync/retry-quarantined`, {
         method: 'POST',
@@ -1377,6 +1384,80 @@ describe('Stage C Offline Financial Integrity Tests (P1-01, P1-03..P1-06, P1-09)
       assert.equal(unkRow.status, 'QUARANTINED');
     } finally {
       await new Promise<void>((resolve) => uiServer.close(() => resolve()));
+      db.close();
+    }
+  });
+
+  it('Stock movement sync: syncPendingShiftsAndAudits pushes local_stock_movements to /woopos/v1/stock-adjust', async () => {
+    const dir = makeTempDir();
+    const db = openPosDatabase(path.join(dir, 'pos.sqlite'));
+    const repo = new SqlitePosRepository(db);
+
+    repo.upsertProducts(
+      [
+        {
+          wcProductId: 10,
+          variationId: 0,
+          sku: 'SKU-010',
+          barcode: 'BC-010',
+          name: 'Milk Carton',
+          priceMinor: 1500,
+          taxClass: 'standard',
+          manageStock: true,
+          stockQuantity: 10,
+          status: 'publish',
+          updatedAt: '2026-12-09T12:00:00Z',
+        },
+      ],
+      'v1',
+    );
+    const movement = repo.adjustStock({
+      wcProductId: 10,
+      variationId: 0,
+      movementType: 'DAMAGED',
+      deltaQty: 2,
+      reason: 'Leaking carton',
+      actorId: 'sup-1',
+    });
+
+    const posted: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const wpMock = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        posted.push({ url: req.url ?? '', body: raw ? (JSON.parse(raw) as Record<string, unknown>) : {} });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+      });
+    });
+    await new Promise<void>((resolve) => wpMock.listen(0, '127.0.0.1', () => resolve()));
+    const addr = wpMock.address();
+    assert.ok(addr && typeof addr === 'object');
+
+    try {
+      const connector = new ConnectorClient({
+        baseUrl: `http://127.0.0.1:${addr.port}`,
+        terminalId: 'till-1',
+        hmacSecret: 'sec',
+      });
+      const worker = new OutboxWorker(db, repo, connector, new MockGraEvatClient('accepted'));
+      const res = await worker.syncPendingShiftsAndAudits('till-1');
+      assert.equal(res.stockMovementsSynced, 1);
+      assert.equal(res.auditsSynced, 1);
+
+      const stockReq = posted.find((p) => p.url.includes('/woopos/v1/stock-adjust'));
+      assert.ok(stockReq);
+      assert.equal(stockReq.body.id, movement.id);
+      assert.equal(stockReq.body.deltaQty, -2);
+      assert.equal(stockReq.body.movementType, 'DAMAGED');
+
+      const row = db
+        .prepare('SELECT sync_status FROM local_stock_movements WHERE id = ?')
+        .get(movement.id) as { sync_status: string };
+      assert.equal(row.sync_status, 'SYNCED');
+    } finally {
+      await new Promise<void>((resolve) => wpMock.close(() => resolve()));
       db.close();
     }
   });

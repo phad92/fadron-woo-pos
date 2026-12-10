@@ -266,9 +266,12 @@ export class OutboxWorker {
   /**
    * Flushes any local shifts and audit logs still marked PENDING to WordPress (/shifts and /audit).
    */
-  async syncPendingShiftsAndAudits(terminalId: string): Promise<{ shiftsSynced: number; auditsSynced: number }> {
+  async syncPendingShiftsAndAudits(
+    terminalId: string,
+  ): Promise<{ shiftsSynced: number; auditsSynced: number; stockMovementsSynced: number }> {
     let shiftsSynced = 0;
     let auditsSynced = 0;
+    let stockMovementsSynced = 0;
 
     const pendingShifts = this.db
       .prepare(
@@ -320,6 +323,29 @@ export class OutboxWorker {
       auditsSynced++;
     }
 
-    return { shiftsSynced, auditsSynced };
+    const pendingStock = this.db
+      .prepare(
+        `SELECT id, wc_product_id, variation_id, movement_type, delta_qty, reason, actor_id, created_at
+         FROM local_stock_movements WHERE sync_status != 'SYNCED' ORDER BY created_at ASC LIMIT 50`,
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    for (const m of pendingStock) {
+      await this.connector.syncStockMovement({
+        id: String(m.id),
+        terminalId,
+        wcProductId: Number(m.wc_product_id),
+        variationId: Number(m.variation_id),
+        movementType: String(m.movement_type),
+        deltaQty: Number(m.delta_qty),
+        reason: String(m.reason),
+        actorId: String(m.actor_id),
+        createdAt: String(m.created_at),
+      });
+      this.db.prepare("UPDATE local_stock_movements SET sync_status = 'SYNCED' WHERE id = ?").run(String(m.id));
+      stockMovementsSynced++;
+    }
+
+    return { shiftsSynced, auditsSynced, stockMovementsSynced };
   }
 }

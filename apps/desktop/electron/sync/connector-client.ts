@@ -85,6 +85,10 @@ export class ConnectorClient {
     return this.request('POST', '/woopos/v1/cashiers', payload);
   }
 
+  async syncStockMovement(payload: Record<string, unknown>): Promise<{ ok: boolean; alreadyApplied?: boolean }> {
+    return this.request('POST', '/woopos/v1/stock-adjust', payload);
+  }
+
   private async request<T>(method: 'GET' | 'POST', route: string, payload?: unknown, query?: string): Promise<T> {
     const body = payload === undefined ? '' : JSON.stringify(payload);
     const timestamp = String(Math.floor(Date.now() / 1000));

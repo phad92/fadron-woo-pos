@@ -49,6 +49,12 @@ class WooPOS_Sync_Endpoints
             'callback' => [self::class, 'sync_audit'],
             'permission_callback' => ['WooPOS_Auth', 'verify_request'],
         ]);
+
+        register_rest_route('woopos/v1', '/stock-adjust', [
+            'methods' => 'POST',
+            'callback' => [self::class, 'sync_stock_adjustment'],
+            'permission_callback' => ['WooPOS_Auth', 'verify_request'],
+        ]);
     }
 
     public static function bootstrap(WP_REST_Request $request): WP_REST_Response
@@ -243,6 +249,52 @@ class WooPOS_Sync_Endpoints
         ]);
 
         return new WP_REST_Response(['ok' => true], 200);
+    }
+
+    public static function sync_stock_adjustment(WP_REST_Request $request): WP_REST_Response|WP_Error
+    {
+        global $wpdb;
+        $data = $request->get_json_params();
+        if (!is_array($data) || empty($data['id']) || empty($data['wcProductId'])) {
+            return new WP_Error('woopos_bad_request', 'Missing movement id or wcProductId.', ['status' => 400]);
+        }
+
+        $movement_id = sanitize_text_field((string) $data['id']);
+        $audit_table = $wpdb->prefix . 'woopos_audit_logs';
+        $already = $wpdb->get_var($wpdb->prepare("SELECT id FROM {$audit_table} WHERE id = %s", 'stk_' . $movement_id));
+        if ($already) {
+            return new WP_REST_Response(['ok' => true, 'alreadyApplied' => true], 200);
+        }
+
+        $wc_product_id = (int) $data['wcProductId'];
+        $variation_id = (int) ($data['variationId'] ?? 0);
+        $delta_qty = (int) ($data['deltaQty'] ?? 0);
+        $target_id = $variation_id > 0 ? $variation_id : $wc_product_id;
+        $product = wc_get_product($target_id);
+        if (!$product) {
+            return new WP_Error('woopos_product_not_found', "Product {$target_id} not found.", ['status' => 404]);
+        }
+
+        if ($delta_qty !== 0 && $product->managing_stock()) {
+            wc_update_product_stock($product, abs($delta_qty), $delta_qty > 0 ? 'increase' : 'decrease');
+        }
+
+        $wpdb->replace($audit_table, [
+            'id' => 'stk_' . $movement_id,
+            'terminal_id' => sanitize_text_field((string) ($data['terminalId'] ?? '')),
+            'actor_id' => sanitize_text_field((string) ($data['actorId'] ?? '')),
+            'action' => 'STOCK_MOVEMENT_APPLIED',
+            'payload' => wp_json_encode([
+                'wcProductId' => $wc_product_id,
+                'variationId' => $variation_id,
+                'movementType' => sanitize_text_field((string) ($data['movementType'] ?? '')),
+                'deltaQty' => $delta_qty,
+                'reason' => sanitize_text_field((string) ($data['reason'] ?? '')),
+            ]),
+            'created_at' => sanitize_text_field((string) ($data['createdAt'] ?? current_time('mysql', true))),
+        ]);
+
+        return new WP_REST_Response(['ok' => true, 'alreadyApplied' => false, 'stockQuantity' => $product->get_stock_quantity()], 200);
     }
 
     private static function query_cashiers(): array

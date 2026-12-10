@@ -200,8 +200,9 @@ const server = createPosUiServer({
         quarantined: res.quarantined,
         shiftsSynced: sa.shiftsSynced,
         auditsSynced: sa.auditsSynced,
+        stockMovementsSynced: sa.stockMovementsSynced,
       });
-      return { synced: res.synced + sa.shiftsSynced + sa.auditsSynced };
+      return { synced: res.synced + sa.shiftsSynced + sa.auditsSynced + sa.stockMovementsSynced };
     }
     return { synced: 0 };
   },
@@ -235,7 +236,13 @@ if (catalogueSync || outboxWorker) {
         lastOutboxRunAt = nowMs;
         const res = await outboxWorker.runOnce();
         const sa = await outboxWorker.syncPendingShiftsAndAudits(cfg.terminalId);
-        if (res.processed > 0 || res.refundsCreditNoted > 0 || sa.shiftsSynced > 0 || sa.auditsSynced > 0) {
+        if (
+          res.processed > 0 ||
+          res.refundsCreditNoted > 0 ||
+          sa.shiftsSynced > 0 ||
+          sa.auditsSynced > 0 ||
+          sa.stockMovementsSynced > 0
+        ) {
           logger.info('AUTO_SYNC_OUTBOX', {
             processed: res.processed,
             synced: res.synced,
@@ -244,6 +251,7 @@ if (catalogueSync || outboxWorker) {
             refundsCreditNoted: res.refundsCreditNoted,
             shiftsSynced: sa.shiftsSynced,
             auditsSynced: sa.auditsSynced,
+            stockMovementsSynced: sa.stockMovementsSynced,
           });
         }
       }
