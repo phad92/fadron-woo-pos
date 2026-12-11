@@ -41,6 +41,34 @@ export class WindowsDpapiProtector implements SecretProtector {
   }
 }
 
+export interface ElectronSafeStorageLike {
+  isEncryptionAvailable(): boolean;
+  encryptString(plainText: string): Buffer;
+  decryptString(encrypted: Buffer): string;
+}
+
+/**
+ * Native Electron safeStorage protector (uses Windows DPAPI in-process without
+ * spawning powershell.exe, avoiding AV behavioral detections).
+ */
+export class ElectronSafeStorageProtector implements SecretProtector {
+  constructor(private readonly safeStorage: ElectronSafeStorageLike) {}
+
+  protect(plaintext: string): string {
+    if (!this.safeStorage.isEncryptionAvailable()) {
+      throw new Error('OS-level safeStorage encryption is unavailable');
+    }
+    return `ss:${this.safeStorage.encryptString(plaintext).toString('base64')}`;
+  }
+
+  unprotect(ciphertext: string): string {
+    if (!ciphertext.startsWith('ss:')) {
+      throw new Error('Ciphertext is not an Electron safeStorage payload');
+    }
+    return this.safeStorage.decryptString(Buffer.from(ciphertext.slice(3), 'base64'));
+  }
+}
+
 /**
  * Deterministic in-memory protector for unit tests (never use in production).
  */
@@ -50,6 +78,12 @@ export class InMemoryTestProtector implements SecretProtector {
   }
 
   unprotect(ciphertext: string): string {
-    return Buffer.from(ciphertext, 'base64').toString('utf8');
+    const decoded = Buffer.from(ciphertext, 'base64').toString('utf8');
+    // Reject binary DPAPI blobs (which contain NUL/control bytes or invalid UTF-8)
+    // so switching from production (DPAPI) to development falls back cleanly to .env.
+    if (/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFD]/.test(decoded)) {
+      throw new Error('Ciphertext is not a valid development secret');
+    }
+    return decoded;
   }
 }

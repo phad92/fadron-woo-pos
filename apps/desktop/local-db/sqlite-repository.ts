@@ -698,6 +698,164 @@ export class SqlitePosRepository implements PosRepository {
       .run(key, value);
   }
 
+  reconcileSyncedOrders(
+    orders: Array<{
+      saleId: string;
+      wcOrderId: number;
+      receiptNumber: string;
+      receiptSeq: number;
+      cashierId: string;
+      paymentMethod: 'CASH' | 'MOMO';
+      paymentProvider?: string;
+      paymentReference?: string;
+      fiscalSdcId: string | null;
+      fiscalStatus: 'SIGNED' | 'PENDING';
+      buyerName?: string;
+      buyerTin?: string;
+      discountMinor: number;
+      netMinor: number;
+      nhilMinor: number;
+      getfundMinor: number;
+      vatMinor: number;
+      totalMinor: number;
+      createdAt: string;
+      items: Array<{
+        wcProductId: number;
+        variationId: number;
+        sku: string;
+        name: string;
+        quantity: number;
+        unitPriceMinor: number;
+        subtotalMinor: number;
+        discountMinor: number;
+        netMinor: number;
+        nhilMinor: number;
+        getfundMinor: number;
+        vatMinor: number;
+        lineTotalMinor: number;
+      }>;
+    }>,
+    currency = 'GHS',
+  ): { imported: number; skipped: number } {
+    let imported = 0;
+    let skipped = 0;
+    const sorted = [...orders].sort((a, b) => a.receiptSeq - b.receiptSeq);
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const existsStmt = this.db.prepare(
+        'SELECT 1 FROM local_sales WHERE id = ? OR receipt_seq = ? OR receipt_number = ? LIMIT 1',
+      );
+      const lastHashStmt = this.db.prepare(
+        'SELECT row_hash FROM local_sales ORDER BY receipt_seq DESC LIMIT 1',
+      );
+      const insertSaleStmt = this.db.prepare(
+        `INSERT INTO local_sales (
+          id, shift_id, cashier_id, receipt_seq, receipt_number, prev_hash, row_hash,
+          status, currency, net_minor, nhil_minor, getfund_minor, vat_minor, discount_minor,
+          total_minor, buyer_name, buyer_tin, fiscal_status, fiscal_sdc_id, fiscal_qr,
+          is_simulation, sync_status, wc_order_id, created_at
+        ) VALUES (?, 'wc-reconciled', ?, ?, ?, ?, ?, 'COMPLETED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, 'SYNCED', ?, ?)`,
+      );
+      const insertItemStmt = this.db.prepare(
+        `INSERT INTO local_sale_items (
+          id, sale_id, wc_product_id, variation_id, sku_snapshot, name_snapshot,
+          quantity, unit_price_minor, subtotal_minor, discount_minor,
+          net_minor, nhil_minor, getfund_minor, vat_minor, line_total_minor
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      const insertPayStmt = this.db.prepare(
+        `INSERT INTO local_payments (
+          id, sale_id, method, amount_minor, received_minor, change_minor, provider, reference
+        ) VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
+      );
+
+      for (const o of sorted) {
+        if (existsStmt.get(o.saleId, o.receiptSeq, o.receiptNumber)) {
+          skipped += 1;
+          continue;
+        }
+        const last = lastHashStmt.get() as { row_hash: string } | undefined;
+        const prevHash = last ? last.row_hash : GENESIS_HASH;
+        const rowHash = computeSaleRowHash({
+          id: o.saleId,
+          shiftId: 'wc-reconciled',
+          cashierId: o.cashierId,
+          receiptSeq: o.receiptSeq,
+          receiptNumber: o.receiptNumber,
+          prevHash,
+          currency,
+          netMinor: o.netMinor,
+          nhilMinor: o.nhilMinor,
+          getfundMinor: o.getfundMinor,
+          vatMinor: o.vatMinor,
+          discountMinor: o.discountMinor,
+          totalMinor: o.totalMinor,
+          createdAt: o.createdAt,
+        });
+
+        insertSaleStmt.run(
+          o.saleId,
+          o.cashierId,
+          o.receiptSeq,
+          o.receiptNumber,
+          prevHash,
+          rowHash,
+          currency,
+          o.netMinor,
+          o.nhilMinor,
+          o.getfundMinor,
+          o.vatMinor,
+          o.discountMinor,
+          o.totalMinor,
+          o.buyerName || null,
+          o.buyerTin || null,
+          o.fiscalStatus,
+          o.fiscalSdcId,
+          o.wcOrderId,
+          o.createdAt,
+        );
+
+        o.items.forEach((it, idx) => {
+          insertItemStmt.run(
+            `${o.saleId}-item-${idx + 1}`,
+            o.saleId,
+            it.wcProductId,
+            it.variationId,
+            it.sku,
+            it.name,
+            it.quantity,
+            it.unitPriceMinor,
+            it.subtotalMinor,
+            it.discountMinor,
+            it.netMinor,
+            it.nhilMinor,
+            it.getfundMinor,
+            it.vatMinor,
+            it.lineTotalMinor,
+          );
+        });
+
+        insertPayStmt.run(
+          `${o.saleId}-pay-1`,
+          o.saleId,
+          o.paymentMethod,
+          o.totalMinor,
+          o.totalMinor,
+          o.paymentProvider || null,
+          o.paymentReference || null,
+        );
+        imported += 1;
+      }
+
+      this.db.exec('COMMIT');
+      return { imported, skipped };
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
   appendAuditLog(actorId: string, action: string, payload: unknown): string {
     const id = crypto.randomUUID();
     const createdAt = new Date().toISOString();

@@ -12,6 +12,14 @@ import { createEncryptedSqliteBackupBuffer, decryptSqliteBackupBuffer } from './
 import { createPosLogger, type PosLogger } from './logger.js';
 import { ConnectorHttpError } from './sync/connector-client.js';
 
+export interface PeriodicBackupSettings {
+  frequency: 'off' | 'daily' | 'weekly';
+  retainCount: number;
+  targetDir: string;
+  hasPassphrase: boolean;
+  lastBackupAt: string | null;
+}
+
 export interface UiServerOptions {
   db: DatabaseSync;
   repo: SqlitePosRepository;
@@ -28,12 +36,23 @@ export interface UiServerOptions {
   updatePrinterSettings: (next: Partial<PrinterSettings>) => void;
   getConnectorSettings?: () => { wpUrl: string | null; hasHmacSecret: boolean };
   updateConnectorSettings?: (next: { wpUrl: string; hmacSecret?: string }) => void;
+  getGraSettings?: () => { graUrl: string | null; hasGraKey: boolean };
+  updateGraSettings?: (next: { graUrl: string; graKey?: string }) => void;
+  getPeriodicBackupSettings?: () => PeriodicBackupSettings;
+  updatePeriodicBackupSettings?: (next: {
+    frequency: 'off' | 'daily' | 'weekly';
+    retainCount: number;
+    targetDir: string;
+    passphrase?: string;
+  }) => PeriodicBackupSettings;
+  onPickBackupFolder?: (currentPath?: string) => Promise<string | null>;
   onTestConnection?: (override?: { wpUrl?: string; hmacSecret?: string }) => Promise<{
     ok: boolean;
     serverTime?: string;
     error?: string;
   }>;
   onSyncNow?: () => Promise<{ synced: number }>;
+  onReconcileOrders?: () => Promise<{ imported: number; skipped: number }>;
   logger?: PosLogger;
 }
 
@@ -433,6 +452,9 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
         const connectorSettings = opts.getConnectorSettings
           ? opts.getConnectorSettings()
           : { wpUrl: null, hasHmacSecret: Boolean(opts.terminalSecret) };
+        const graSettings = opts.getGraSettings
+          ? opts.getGraSettings()
+          : { graUrl: null, hasGraKey: false };
         const shiftState = inspectTerminalShiftState();
         const effectiveActiveShiftId =
           !shiftState.integrityError &&
@@ -464,6 +486,7 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
             syncSettings,
             shopSettings,
             connectorSettings,
+            graSettings,
             activeShiftId: effectiveActiveShiftId,
             recoverableShift,
             shiftIntegrityError: shiftState.integrityError,
@@ -752,6 +775,103 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
         return;
       }
 
+      if (req.method === 'POST' && pathname === '/api/sales/reconcile') {
+        const actor = requireSupervisor(req, res, 'POST /api/sales/reconcile');
+        if (!actor) return;
+        if (!opts.onReconcileOrders) {
+          sendJson(res, 400, { error: 'WooCommerce connector is not configured.' });
+          return;
+        }
+        const result = await opts.onReconcileOrders();
+        opts.repo.appendAuditLog(actor.id, 'SALES_RECONCILED_FROM_WC', result);
+        sendJson(res, 200, { ok: true, ...result });
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/api/dashboard/analytics') {
+        const auth = requireCashier(req, res);
+        if (!auth) return;
+        const isPrivileged = auth.cashier.role === 'supervisor' || auth.cashier.role === 'admin';
+        const cashierFilter = isPrivileged ? '' : 'AND s.cashier_id = ?';
+        const cashierArgs = isPrivileged ? [] : [auth.cashier.id];
+
+        const topProducts = opts.db
+          .prepare(
+            `SELECT i.sku_snapshot AS sku,
+                    i.name_snapshot AS name,
+                    SUM(i.quantity) AS unitsSold,
+                    SUM(i.line_total_minor) AS revenueMinor
+             FROM local_sale_items i
+             JOIN local_sales s ON s.id = i.sale_id
+             WHERE s.status = 'COMPLETED' ${cashierFilter}
+             GROUP BY i.wc_product_id, i.variation_id, i.name_snapshot
+             ORDER BY unitsSold DESC, revenueMinor DESC
+             LIMIT 5`,
+          )
+          .all(...cashierArgs) as Array<{ sku: string; name: string; unitsSold: number; revenueMinor: number }>;
+
+        const paymentMix = opts.db
+          .prepare(
+            `SELECT COALESCE(p.method, 'CASH') AS method,
+                    COUNT(DISTINCT s.id) AS orders,
+                    COALESCE(SUM(s.total_minor), 0) AS totalMinor
+             FROM local_sales s
+             LEFT JOIN local_payments p ON p.sale_id = s.id
+             WHERE s.status = 'COMPLETED' ${cashierFilter}
+             GROUP BY COALESCE(p.method, 'CASH')
+             ORDER BY totalMinor DESC`,
+          )
+          .all(...cashierArgs) as Array<{ method: string; orders: number; totalMinor: number }>;
+
+        const weekStartIso = new Date(Date.now() - 6 * 24 * 3600 * 1000).toISOString().slice(0, 10);
+        const dailyTrend = opts.db
+          .prepare(
+            `SELECT substr(s.created_at, 1, 10) AS day,
+                    COUNT(*) AS orders,
+                    COALESCE(SUM(s.total_minor), 0) AS totalMinor
+             FROM local_sales s
+             WHERE s.status = 'COMPLETED' AND substr(s.created_at, 1, 10) >= ? ${cashierFilter}
+             GROUP BY substr(s.created_at, 1, 10)
+             ORDER BY day ASC`,
+          )
+          .all(weekStartIso, ...cashierArgs) as Array<{ day: string; orders: number; totalMinor: number }>;
+
+        const summaryRow = opts.db
+          .prepare(
+            `SELECT COUNT(*) AS totalOrders,
+                    COALESCE(SUM(s.total_minor), 0) AS totalRevenueMinor
+             FROM local_sales s
+             WHERE s.status = 'COMPLETED' ${cashierFilter}`,
+          )
+          .get(...cashierArgs) as { totalOrders: number; totalRevenueMinor: number };
+
+        const unitsRow = opts.db
+          .prepare(
+            `SELECT COALESCE(SUM(i.quantity), 0) AS totalUnitsSold
+             FROM local_sale_items i
+             JOIN local_sales s ON s.id = i.sale_id
+             WHERE s.status = 'COMPLETED' ${cashierFilter}`,
+          )
+          .get(...cashierArgs) as { totalUnitsSold: number };
+
+        const totalOrders = Number(summaryRow?.totalOrders ?? 0);
+        const totalRevenueMinor = Number(summaryRow?.totalRevenueMinor ?? 0);
+        const avgBasketMinor = totalOrders > 0 ? Math.round(totalRevenueMinor / totalOrders) : 0;
+
+        sendJson(res, 200, {
+          topProducts,
+          paymentMix,
+          dailyTrend,
+          summary: {
+            totalOrders,
+            totalRevenueMinor,
+            avgBasketMinor,
+            totalUnitsSold: Number(unitsRow?.totalUnitsSold ?? 0),
+          },
+        });
+        return;
+      }
+
       if (req.method === 'GET' && pathname === '/api/sales') {
         const auth = requireCashier(req, res);
         if (!auth) return;
@@ -986,8 +1106,14 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
           sendJson(res, 403, { error: 'Forbidden: you can only reprint your own sales.' });
           return;
         }
-        await opts.controller.reprintReceipt(reprintMatch[1], auth.cashier.id);
-        sendJson(res, 200, { ok: true });
+        try {
+          await opts.controller.reprintReceipt(reprintMatch[1], auth.cashier.id);
+          sendJson(res, 200, { ok: true, printStatus: 'PRINTED' });
+        } catch (err) {
+          const printError = err instanceof Error ? err.message : 'Printer unavailable';
+          logger.warn('RECEIPT_REPRINT_FAILED', { saleId: sale.id, error: printError });
+          sendJson(res, 200, { ok: false, printStatus: 'FAILED', printError });
+        }
         return;
       }
 
@@ -1215,7 +1341,56 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
         if (!requireSupervisor(req, res, 'GET /api/backups')) return;
         const integrityRow = opts.db.prepare('PRAGMA integrity_check(1)').get() as { integrity_check?: string } | undefined;
         const integrityOk = integrityRow?.integrity_check === 'ok';
-        sendJson(res, 200, { integrityOk });
+        const periodicSettings = opts.getPeriodicBackupSettings ? opts.getPeriodicBackupSettings() : null;
+        sendJson(res, 200, { integrityOk, ...(periodicSettings ? { periodicSettings } : {}) });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/backups/schedule') {
+        const actor = requireSupervisor(req, res, 'POST /api/backups/schedule');
+        if (!actor) return;
+        if (!opts.updatePeriodicBackupSettings || !opts.getPeriodicBackupSettings) {
+          sendJson(res, 400, { error: 'Periodic backup scheduling is not configured on this server.' });
+          return;
+        }
+        const body = await readJson(req);
+        const frequency = body.frequency === 'daily' || body.frequency === 'weekly' ? body.frequency : 'off';
+        const retainCount = Math.round(Number(body.retainCount ?? 7));
+        if (!Number.isInteger(retainCount) || retainCount < 1 || retainCount > 90) {
+          throw new RangeError('Retention count must be between 1 and 90.');
+        }
+        const current = opts.getPeriodicBackupSettings();
+        const targetDir =
+          typeof body.targetDir === 'string' && body.targetDir.trim() ? body.targetDir.trim() : current.targetDir;
+        const passphrase =
+          typeof body.passphrase === 'string' && body.passphrase.length > 0 ? body.passphrase : undefined;
+        if (passphrase !== undefined && passphrase.length < 8) {
+          throw new RangeError('Backup passphrase must be at least 8 characters.');
+        }
+        if (frequency !== 'off' && !passphrase && !current.hasPassphrase) {
+          throw new RangeError('Set an encryption passphrase (min 8 characters) to enable scheduled backups.');
+        }
+        const updated = opts.updatePeriodicBackupSettings({ frequency, retainCount, targetDir, passphrase });
+        opts.repo.appendAuditLog(actor.id, 'BACKUP_SCHEDULE_UPDATED', {
+          frequency: updated.frequency,
+          retainCount: updated.retainCount,
+          targetDir: updated.targetDir,
+          passphraseUpdated: Boolean(passphrase),
+        });
+        sendJson(res, 200, { ok: true, periodicSettings: updated });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/backups/pick-folder') {
+        if (!requireSupervisor(req, res, 'POST /api/backups/pick-folder')) return;
+        if (!opts.onPickBackupFolder) {
+          sendJson(res, 400, { error: 'Folder picker is not available on this server.' });
+          return;
+        }
+        const body = await readJson(req);
+        const currentPath = typeof body.currentPath === 'string' ? body.currentPath.trim() : undefined;
+        const selected = await opts.onPickBackupFolder(currentPath);
+        sendJson(res, 200, { canceled: !selected, path: selected });
         return;
       }
 
@@ -1386,6 +1561,40 @@ export function createPosUiServer(opts: UiServerOptions): http.Server {
           connectorSettings: opts.getConnectorSettings
             ? opts.getConnectorSettings()
             : { wpUrl: wpUrl.replace(/\/+$/, ''), hasHmacSecret: Boolean(hmacSecret || opts.terminalSecret) },
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/gra/settings') {
+        const actor = requireSupervisor(req, res, 'POST /api/gra/settings');
+        if (!actor) return;
+        const body = await readJson(req);
+        const graUrl = typeof body.graUrl === 'string' ? body.graUrl.trim() : '';
+        if (!graUrl) {
+          throw new RangeError('GRA E-VAT Endpoint URL is required.');
+        }
+        let parsed: URL;
+        try {
+          parsed = new URL(graUrl);
+        } catch {
+          throw new RangeError('Invalid GRA E-VAT URL format.');
+        }
+        const isLocal =
+          parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '::1';
+        if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLocal && process.env.WOOPOS_ENV !== 'production')) {
+          throw new RangeError('Remote GRA E-VAT URL must use https:// (plain http:// is only allowed on localhost in development).');
+        }
+        const graKey = typeof body.graKey === 'string' && body.graKey.trim() ? body.graKey.trim() : undefined;
+        const normalizedUrl = graUrl.replace(/\/+$/, '');
+        opts.updateGraSettings?.({ graUrl: normalizedUrl, graKey });
+        opts.repo.appendAuditLog(actor.id, 'GRA_SETTINGS_UPDATED', {
+          graUrl: normalizedUrl,
+          keyUpdated: Boolean(graKey),
+        });
+        sendJson(res, 200, {
+          graSettings: opts.getGraSettings
+            ? opts.getGraSettings()
+            : { graUrl: normalizedUrl, hasGraKey: Boolean(graKey) },
         });
         return;
       }

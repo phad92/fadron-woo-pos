@@ -1,10 +1,20 @@
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { openPosDatabase } from '../local-db/schema.js';
 import { SqlitePosRepository } from '../local-db/sqlite-repository.js';
 import type { PrinterSettings } from './printing/escpos-receipt.js';
-import { GraFiscalService } from './sync/gra-evat.js';
+import {
+  ConfigurableGraEvatClient,
+  GraFiscalService,
+  HttpGraEvatClient,
+  StubGraEvatClient,
+  UnconfiguredGraEvatClient,
+} from './sync/gra-evat.js';
 import { PosController } from './ipc/pos-controller.js';
 import { createPosUiServer } from './ui-server.js';
 import { ConnectorClient } from './sync/connector-client.js';
@@ -13,6 +23,7 @@ import { deriveOfflinePinVerifier, OfflineAuthService } from './security/offline
 import { CatalogueSyncService } from './sync/catalogue-sync.js';
 import { OutboxWorker } from './sync/outbox-worker.js';
 import { createRuntimeAdapters, loadEnvFiles, resolveRuntimeConfig } from './runtime-config.js';
+import { runPeriodicEncryptedBackup } from './security/sqlite-backup.js';
 import { createPosLogger } from './logger.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -41,7 +52,8 @@ const uiDir = path.resolve(__dirname, '../../src/ui');
 
 const db = openPosDatabase(dbPath);
 const repo = new SqlitePosRepository(db);
-const graFiscal = new GraFiscalService(db, graClient);
+const configurableGraClient = new ConfigurableGraEvatClient(graClient);
+const graFiscal = new GraFiscalService(db, configurableGraClient);
 
 const defaultPrinterSettings: PrinterSettings = {
   printerName: cfg.printerName,
@@ -141,6 +153,20 @@ let connector: ConnectorClient | null = null;
 let catalogueSync: CatalogueSyncService | null = null;
 let outboxWorker: OutboxWorker | null = null;
 
+let activeGraUrl: string | null = repo.getSetting('gra_url')?.trim() || cfg.graUrl;
+let activeGraKey: string | null = cfg.graKey;
+const savedEncGraKey = repo.getSetting('gra_key_enc');
+if (savedEncGraKey) {
+  try {
+    activeGraKey = protector.unprotect(savedEncGraKey);
+  } catch {
+    // Fall back to runtime env key if DPAPI unprotect fails
+  }
+}
+if (activeGraUrl && activeGraKey) {
+  configurableGraClient.setClient(new HttpGraEvatClient(activeGraUrl, activeGraKey));
+}
+
 function rebuildConnector(wpUrl: string | null, hmacSecret: string): void {
   activeWpUrl = wpUrl;
   activeHmacSecret = hmacSecret;
@@ -148,10 +174,124 @@ function rebuildConnector(wpUrl: string | null, hmacSecret: string): void {
     ? new ConnectorClient({ baseUrl: wpUrl, terminalId: cfg.terminalId, hmacSecret })
     : null;
   catalogueSync = connector ? new CatalogueSyncService(connector, repo, clockGuard) : null;
-  outboxWorker = connector ? new OutboxWorker(db, repo, connector, graClient) : null;
+  outboxWorker = connector ? new OutboxWorker(db, repo, connector, configurableGraClient) : null;
 }
 
 rebuildConnector(activeWpUrl, activeHmacSecret);
+
+const DEFAULT_PERIODIC_BACKUP_DIR = path.join(os.homedir(), 'Desktop', 'WooPOS Backups');
+
+function readPeriodicPassphrase(): string | null {
+  const enc = repo.getSetting('periodic_backup_passphrase_enc');
+  if (!enc) return null;
+  try {
+    return protector.unprotect(enc);
+  } catch {
+    return null;
+  }
+}
+
+const execFileAsync = promisify(execFile);
+
+async function pickBackupFolder(currentPath?: string): Promise<string | null> {
+  const defaultPath = currentPath && fs.existsSync(currentPath) ? currentPath : DEFAULT_PERIODIC_BACKUP_DIR;
+  if (process.versions.electron) {
+    try {
+      const req = createRequire(import.meta.url);
+      const { dialog } = req('electron') as {
+        dialog: {
+          showOpenDialog(opts: Record<string, unknown>): Promise<{ canceled: boolean; filePaths: string[] }>;
+        };
+      };
+      const res = await dialog.showOpenDialog({
+        title: 'Select WooPOS Backup Folder',
+        defaultPath,
+        properties: ['openDirectory', 'createDirectory'],
+      });
+      return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0]!;
+    } catch {
+      return null;
+    }
+  }
+  const escaped = defaultPath.replace(/'/g, "''");
+  const script = [
+    'Add-Type -AssemblyName System.Windows.Forms;',
+    '$d = New-Object System.Windows.Forms.FolderBrowserDialog;',
+    "$d.Description = 'Select WooPOS Backup Folder';",
+    `$d.SelectedPath = '${escaped}';`,
+    'if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $d.SelectedPath }',
+  ].join(' ');
+  const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-Command', script]);
+  const chosen = stdout.trim();
+  return chosen || null;
+}
+
+function getPeriodicBackupSettingsState() {
+  const rawFreq = repo.getSetting('periodic_backup_frequency');
+  const frequency: 'off' | 'daily' | 'weekly' =
+    rawFreq === 'daily' || rawFreq === 'weekly' ? rawFreq : 'off';
+  const retainCount = Math.max(1, Math.min(90, Number(repo.getSetting('periodic_backup_retain') ?? 7) || 7));
+  const targetDir = repo.getSetting('periodic_backup_dir')?.trim() || DEFAULT_PERIODIC_BACKUP_DIR;
+  const lastBackupAt = repo.getSetting('periodic_backup_last_at') || null;
+  return {
+    frequency,
+    retainCount,
+    targetDir,
+    hasPassphrase: Boolean(readPeriodicPassphrase()),
+    lastBackupAt,
+  };
+}
+
+function maybeRunPeriodicBackup(): void {
+  const s = getPeriodicBackupSettingsState();
+  if (s.frequency === 'off') return;
+  const passphrase = readPeriodicPassphrase();
+  if (!passphrase) return;
+  const intervalMs = s.frequency === 'weekly' ? 7 * 24 * 3600 * 1000 : 24 * 3600 * 1000;
+  const lastMs = s.lastBackupAt ? Date.parse(s.lastBackupAt) : 0;
+  if (Number.isFinite(lastMs) && lastMs > 0 && Date.now() - lastMs < intervalMs) {
+    return;
+  }
+  try {
+    const result = runPeriodicEncryptedBackup(db, s.targetDir, passphrase, s.retainCount);
+    const nowIso = new Date().toISOString();
+    repo.setSetting('periodic_backup_last_at', nowIso);
+    repo.appendAuditLog('system', 'PERIODIC_BACKUP_CREATED', {
+      frequency: s.frequency,
+      fileName: result.fileName,
+      targetDir: s.targetDir,
+      sizeBytes: result.sizeBytes,
+    });
+    logger.info('PERIODIC_BACKUP_CREATED', {
+      frequency: s.frequency,
+      filePath: result.filePath,
+      sizeBytes: result.sizeBytes,
+    });
+  } catch (err) {
+    logger.warn('PERIODIC_BACKUP_FAILED', { error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+async function reconcileOrdersFromWooCommerce(): Promise<{ imported: number; skipped: number }> {
+  if (!connector) {
+    throw new Error('Store WordPress URL is not configured.');
+  }
+  const currency = repo.getSetting('store_currency') || 'GHS';
+  let page = 1;
+  let imported = 0;
+  let skipped = 0;
+  while (true) {
+    const res = await connector.getOrderHistory(cfg.terminalId, page);
+    if (res.orders.length > 0) {
+      const counts = repo.reconcileSyncedOrders(res.orders, currency);
+      imported += counts.imported;
+      skipped += counts.skipped;
+    }
+    if (!res.hasMore) break;
+    page += 1;
+  }
+  return { imported, skipped };
+}
 
 const controller = new PosController(db, repo, graFiscal, printer, () => printerSettings);
 const server = createPosUiServer({
@@ -181,6 +321,36 @@ const server = createPosUiServer({
     }
     rebuildConnector(next.wpUrl, next.hmacSecret ?? activeHmacSecret);
   },
+  getGraSettings: () => ({
+    graUrl: activeGraUrl,
+    hasGraKey: Boolean(activeGraKey),
+  }),
+  updateGraSettings: (next) => {
+    activeGraUrl = next.graUrl;
+    repo.setSetting('gra_url', next.graUrl);
+    if (next.graKey) {
+      activeGraKey = next.graKey;
+      repo.setSetting('gra_key_enc', protector.protect(next.graKey));
+    }
+    if (activeGraUrl && activeGraKey) {
+      configurableGraClient.setClient(new HttpGraEvatClient(activeGraUrl, activeGraKey));
+    } else {
+      configurableGraClient.setClient(
+        cfg.env === 'production' ? new UnconfiguredGraEvatClient() : new StubGraEvatClient(false),
+      );
+    }
+  },
+  getPeriodicBackupSettings: () => getPeriodicBackupSettingsState(),
+  updatePeriodicBackupSettings: (next) => {
+    repo.setSetting('periodic_backup_frequency', next.frequency);
+    repo.setSetting('periodic_backup_retain', String(next.retainCount));
+    repo.setSetting('periodic_backup_dir', next.targetDir);
+    if (next.passphrase) {
+      repo.setSetting('periodic_backup_passphrase_enc', protector.protect(next.passphrase));
+    }
+    return getPeriodicBackupSettingsState();
+  },
+  onPickBackupFolder: pickBackupFolder,
   onTestConnection: async (override) => {
     const testUrl = override?.wpUrl ?? activeWpUrl;
     const testSecret = override?.hmacSecret ?? activeHmacSecret;
@@ -197,6 +367,7 @@ const server = createPosUiServer({
       return { ok: false, error: err instanceof Error ? err.message : 'Connection failed' };
     }
   },
+  onReconcileOrders: reconcileOrdersFromWooCommerce,
   onSyncNow: async () => {
     logger.info('SYNC_MANUAL_START', { terminalId: cfg.terminalId });
     if (catalogueSync) {
@@ -275,6 +446,9 @@ if (catalogueSync || outboxWorker) {
   }, 5000);
 }
 
+setTimeout(maybeRunPeriodicBackup, 3000);
+setInterval(maybeRunPeriodicBackup, 60_000);
+
 server.listen(cfg.port, '127.0.0.1', () => {
   logger.info('SERVER_STARTED', {
     env: cfg.env,
@@ -282,4 +456,32 @@ server.listen(cfg.port, '127.0.0.1', () => {
     port: cfg.port,
     logFile: logger.getLogFilePath(),
   });
+  if (catalogueSync) {
+    const cashierCount = (db.prepare('SELECT COUNT(*) AS cnt FROM cached_cashiers').get() as { cnt: number }).cnt;
+    if (cashierCount === 0) {
+      lastCatalogueRunAt = Date.now();
+      catalogueSync
+        .syncOnce()
+        .then((cat) => {
+          logger.info('STARTUP_SYNC_CATALOGUE', { mode: cat.mode, productsUpserted: cat.productsUpserted });
+        })
+        .catch((err) => {
+          logger.warn('STARTUP_SYNC_ERROR', { error: err instanceof Error ? err.message : String(err) });
+        });
+    }
+  }
+  if (connector) {
+    const salesCount = (db.prepare('SELECT COUNT(*) AS cnt FROM local_sales').get() as { cnt: number }).cnt;
+    if (salesCount === 0) {
+      reconcileOrdersFromWooCommerce()
+        .then((res) => {
+          if (res.imported > 0) {
+            logger.info('STARTUP_RECONCILE_ORDERS', res);
+          }
+        })
+        .catch((err) => {
+          logger.warn('STARTUP_RECONCILE_ERROR', { error: err instanceof Error ? err.message : String(err) });
+        });
+    }
+  }
 });

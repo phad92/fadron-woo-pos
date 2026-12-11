@@ -17,6 +17,7 @@ import { ConnectorClient } from '../electron/sync/connector-client.js';
 import { OutboxWorker } from '../electron/sync/outbox-worker.js';
 import { PosController } from '../electron/ipc/pos-controller.js';
 import { createPosUiServer } from '../electron/ui-server.js';
+import { decryptSqliteBackupBuffer, runPeriodicEncryptedBackup } from '../electron/security/sqlite-backup.js';
 
 function makeTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'woopos-stagec-'));
@@ -1549,6 +1550,43 @@ describe('Stage C Offline Financial Integrity Tests (P1-01, P1-03..P1-06, P1-09)
       uiDir: path.resolve('src/ui'),
       dbPath: path.join(dir, 'pos.sqlite'),
       backupDir,
+      onReconcileOrders: async () =>
+        repo.reconcileSyncedOrders([
+          {
+            saleId: 'wc-sale-14',
+            wcOrderId: 181,
+            receiptNumber: 'POS-000014',
+            receiptSeq: 14,
+            cashierId: 'sup-1',
+            paymentMethod: 'CASH',
+            fiscalSdcId: null,
+            fiscalStatus: 'PENDING',
+            discountMinor: 0,
+            netMinor: 44600,
+            nhilMinor: 1115,
+            getfundMinor: 1115,
+            vatMinor: 6690,
+            totalMinor: 53520,
+            createdAt: new Date().toISOString(),
+            items: [
+              {
+                wcProductId: 97,
+                variationId: 0,
+                sku: 'PIG-01',
+                name: 'Wood piggy bank',
+                quantity: 1,
+                unitPriceMinor: 53520,
+                subtotalMinor: 53520,
+                discountMinor: 0,
+                netMinor: 44600,
+                nhilMinor: 1115,
+                getfundMinor: 1115,
+                vatMinor: 6690,
+                lineTotalMinor: 53520,
+              },
+            ],
+          },
+        ]),
       getPrinterSettings: () => settings,
       updatePrinterSettings: (next) => {
         settings = { ...settings, ...next };
@@ -1666,6 +1704,100 @@ describe('Stage C Offline Financial Integrity Tests (P1-01, P1-03..P1-06, P1-09)
       assert.equal(restoreBody.ok, true);
       assert.equal(restoreBody.restartRequired, true);
       assert.ok(fs.existsSync(`${path.join(dir, 'pos.sqlite')}.pending-restore`));
+
+      assert.equal(
+        (
+          await fetch(`${base}/api/gra/settings`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Origin: base, Cookie: c1.cookie, 'X-CSRF-Token': c1.csrfToken },
+            body: JSON.stringify({ graUrl: 'https://evat.gra.gov.gh/api', graKey: 'gra-secret' }),
+          })
+        ).status,
+        403,
+      );
+
+      assert.equal(
+        (
+          await fetch(`${base}/api/gra/settings`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Origin: base, Cookie: sup.cookie, 'X-CSRF-Token': sup.csrfToken },
+            body: JSON.stringify({ graUrl: 'http://evat.gra.gov.gh/api', graKey: 'gra-secret' }),
+          })
+        ).status,
+        400,
+      );
+
+      const graRes = await fetch(`${base}/api/gra/settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base, Cookie: sup.cookie, 'X-CSRF-Token': sup.csrfToken },
+        body: JSON.stringify({ graUrl: 'https://evat.gra.gov.gh/api/', graKey: 'gra-secret' }),
+      });
+      assert.equal(graRes.status, 200);
+      const graBody = (await graRes.json()) as { graSettings: { graUrl: string; hasGraKey: boolean } };
+      assert.equal(graBody.graSettings.graUrl, 'https://evat.gra.gov.gh/api');
+      assert.equal(graBody.graSettings.hasGraKey, true);
+
+      assert.equal(
+        (
+          await fetch(`${base}/api/sales/reconcile`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Origin: base, Cookie: c1.cookie, 'X-CSRF-Token': c1.csrfToken },
+            body: JSON.stringify({}),
+          })
+        ).status,
+        403,
+      );
+
+      const rec1 = await fetch(`${base}/api/sales/reconcile`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base, Cookie: sup.cookie, 'X-CSRF-Token': sup.csrfToken },
+        body: JSON.stringify({}),
+      });
+      assert.equal(rec1.status, 200);
+      const rec1Body = (await rec1.json()) as { ok: boolean; imported: number; skipped: number };
+      assert.equal(rec1Body.ok, true);
+      assert.equal(rec1Body.imported, 1);
+      assert.equal(rec1Body.skipped, 0);
+
+      const rec2 = (await (
+        await fetch(`${base}/api/sales/reconcile`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: base, Cookie: sup.cookie, 'X-CSRF-Token': sup.csrfToken },
+          body: JSON.stringify({}),
+        })
+      ).json()) as { imported: number; skipped: number };
+      assert.equal(rec2.imported, 0);
+      assert.equal(rec2.skipped, 1);
+
+      const nextCoords = await repo.nextReceiptCoordinates();
+      assert.equal(nextCoords.receiptSeq, 15);
+      assert.equal(
+        (db.prepare("SELECT COUNT(*) AS cnt FROM outbox_events WHERE event_type = 'ORDER_CREATE'").get() as { cnt: number }).cnt,
+        0,
+      );
+
+      const supAnalytics = (await (
+        await fetch(`${base}/api/dashboard/analytics`, { headers: { Cookie: sup.cookie } })
+      ).json()) as {
+        topProducts: Array<{ name: string; unitsSold: number }>;
+        paymentMix: Array<{ method: string; orders: number }>;
+        summary: { totalOrders: number; totalUnitsSold: number };
+      };
+      assert.equal(supAnalytics.summary.totalOrders, 1);
+      assert.equal(supAnalytics.summary.totalUnitsSold, 1);
+      assert.equal(supAnalytics.topProducts[0]?.name, 'Wood piggy bank');
+      assert.equal(supAnalytics.paymentMix[0]?.method, 'CASH');
+
+      const c1Analytics = (await (
+        await fetch(`${base}/api/dashboard/analytics`, { headers: { Cookie: c1.cookie } })
+      ).json()) as { summary: { totalOrders: number } };
+      assert.equal(c1Analytics.summary.totalOrders, 0);
+
+      const periodicDir = path.join(dir, 'desktop-backups');
+      const p1 = runPeriodicEncryptedBackup(db, periodicDir, 'periodic-secret', 2);
+      assert.ok(fs.existsSync(p1.filePath));
+      const dec1 = decryptSqliteBackupBuffer(fs.readFileSync(p1.filePath), 'periodic-secret');
+      assert.equal(dec1.subarray(0, 15).toString('ascii'), 'SQLite format 3');
     } finally {
       await new Promise<void>((resolve) => uiServer.close(() => resolve()));
       db.close();

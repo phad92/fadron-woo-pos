@@ -79,6 +79,38 @@ export function decryptSqliteBackupBuffer(payload: Buffer, passphrase: string): 
 }
 
 /**
+ * Writes an encrypted `.wooposbak` snapshot to `targetDir` (e.g. Desktop) and
+ * prunes older `.wooposbak` files beyond `retainCount`.
+ */
+export function runPeriodicEncryptedBackup(
+  db: DatabaseSync,
+  targetDir: string,
+  passphrase: string,
+  retainCount = 7,
+): { fileName: string; filePath: string; sizeBytes: number } {
+  fs.mkdirSync(targetDir, { recursive: true });
+  const { fileName, buffer } = createEncryptedSqliteBackupBuffer(db, passphrase);
+  const filePath = path.join(targetDir, fileName);
+  fs.writeFileSync(filePath, buffer);
+
+  const files = fs
+    .readdirSync(targetDir)
+    .filter((f) => f.startsWith('woopos-backup-') && f.endsWith('.wooposbak'))
+    .sort()
+    .reverse();
+
+  for (const old of files.slice(Math.max(1, retainCount))) {
+    try {
+      fs.unlinkSync(path.join(targetDir, old));
+    } catch {
+      // ignore prune error
+    }
+  }
+
+  return { fileName, filePath, sizeBytes: buffer.length };
+}
+
+/**
  * Performs an online SQLite WAL backup using VACUUM INTO and prunes old backups.
  */
 export function createSqliteBackup(

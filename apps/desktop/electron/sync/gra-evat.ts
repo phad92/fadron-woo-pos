@@ -140,6 +140,54 @@ export class HttpGraEvatClient implements GraEvatClient {
 }
 
 /**
+ * Fail-closed GRA client used in production when GRA E-VAT credentials have not
+ * yet been configured in Settings (or `.env`). Keeps sales queued offline without
+ * issuing simulated fiscal codes.
+ */
+export class UnconfiguredGraEvatClient implements GraEvatClient {
+  async submitInvoice(): Promise<GraFiscalResponse> {
+    throw new Error('GRA E-VAT is not configured. Enter GRA E-VAT Endpoint URL and API Key in Settings.');
+  }
+
+  async submitCreditNote(): Promise<GraFiscalResponse> {
+    throw new Error('GRA E-VAT is not configured. Enter GRA E-VAT Endpoint URL and API Key in Settings.');
+  }
+}
+
+/**
+ * Mutable wrapper allowing Settings updates to swap the active GRA E-VAT client at runtime.
+ */
+export class ConfigurableGraEvatClient implements GraEvatClient {
+  constructor(private current: GraEvatClient) {}
+
+  setClient(next: GraEvatClient): void {
+    this.current = next;
+  }
+
+  submitInvoice(
+    sale: LocalSaleRecord,
+    items: OrderLineItemPayload[],
+    buyerName?: string,
+    buyerTin?: string,
+    submissionRef?: string,
+  ): Promise<GraFiscalResponse> {
+    return this.current.submitInvoice(sale, items, buyerName, buyerTin, submissionRef);
+  }
+
+  submitCreditNote(refund: RefundChangeDto, submissionRef?: string): Promise<GraFiscalResponse> {
+    return this.current.submitCreditNote(refund, submissionRef);
+  }
+
+  reconcileInvoice(submissionRef: string): Promise<GraFiscalResponse | null> {
+    return this.current.reconcileInvoice ? this.current.reconcileInvoice(submissionRef) : Promise.resolve(null);
+  }
+
+  reconcileCreditNote(submissionRef: string): Promise<GraFiscalResponse | null> {
+    return this.current.reconcileCreditNote ? this.current.reconcileCreditNote(submissionRef) : Promise.resolve(null);
+  }
+}
+
+/**
  * Deterministic stub GRA client for offline/staging simulation until GRA credentials are issued.
  * Guarded against construction in production mode.
  */

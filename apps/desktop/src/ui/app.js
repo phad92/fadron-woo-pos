@@ -43,7 +43,17 @@ themeBtn.addEventListener('click', () => {
   applyTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light');
 });
 
-const fmt = (minor) => `GHS ${(minor / 100).toFixed(2)}`;
+const moneyFormatter = new Intl.NumberFormat('en-US', {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+const fmt = (minor) => `GHS ${moneyFormatter.format((Number(minor) || 0) / 100)}`;
+
+function formatHumanDate(ymd) {
+  if (!ymd || !/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return ymd || 'Unknown';
+  const [y, m, d] = ymd.split('-').map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, { dateStyle: 'medium' });
+}
 
 function showToast(msg) {
   const el = document.getElementById('toast');
@@ -374,6 +384,16 @@ async function refreshState() {
       secEl.placeholder = data.connectorSettings.hasHmacSecret
         ? 'Configured (leave blank to keep existing key)'
         : 'Enter terminal HMAC secret';
+    }
+  }
+  if (data.graSettings) {
+    const graUrlEl = document.getElementById('cfg-gra-url');
+    const graKeyEl = document.getElementById('cfg-gra-key');
+    if (graUrlEl && data.graSettings.graUrl) graUrlEl.value = data.graSettings.graUrl;
+    if (graKeyEl) {
+      graKeyEl.placeholder = data.graSettings.hasGraKey
+        ? 'Configured (leave blank to keep existing key)'
+        : 'Enter GRA security key';
     }
   }
   document.getElementById('shift-pill').textContent = state.shiftIntegrityError
@@ -720,7 +740,7 @@ function renderDashboard() {
         const tr = document.createElement('tr');
         tr.innerHTML = `
           <td class="mono">${s.receiptNumber}</td>
-          <td>${new Date(s.createdAt).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })}</td>
+          <td>${new Date(s.createdAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</td>
           <td class="mono">${fmt(s.totalMinor)}</td>
           <td><span class="badge ${syncClass}">${s.syncStatus}</span></td>
         `;
@@ -746,6 +766,92 @@ function renderDashboard() {
         tr.querySelector('.dash-prod-name').textContent = p.name;
         tr.querySelector('.dash-prod-sku').textContent = p.sku || 'NO-SKU';
         lowTbody.appendChild(tr);
+      }
+    }
+  }
+}
+
+async function loadDashboardAnalytics() {
+  if (!state.activeCashier) return;
+  const data = await api('/api/dashboard/analytics');
+  const avgEl = document.getElementById('dash-avg-basket');
+  const unitsEl = document.getElementById('dash-units-sold');
+  if (avgEl) avgEl.textContent = fmt(data.summary?.avgBasketMinor || 0);
+  if (unitsEl) unitsEl.textContent = `${data.summary?.totalUnitsSold || 0} units sold (${data.summary?.totalOrders || 0} orders)`;
+
+  const topTbody = document.getElementById('dash-top-products-tbody');
+  if (topTbody) {
+    const items = data.topProducts || [];
+    if (items.length === 0) {
+      topTbody.innerHTML = '<tr><td colspan="4" class="empty-state">No product sales recorded yet.</td></tr>';
+    } else {
+      const maxUnits = Math.max(1, ...items.map((x) => x.unitsSold || 0));
+      topTbody.innerHTML = '';
+      items.forEach((p, idx) => {
+        const pct = Math.round(((p.unitsSold || 0) / maxUnits) * 100);
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td class="mono">#${idx + 1}</td>
+          <td>
+            <div class="top-prod-name"></div>
+            <div class="analytics-bar-track"><div class="analytics-bar-fill"></div></div>
+          </td>
+          <td class="mono">${p.unitsSold}</td>
+          <td class="mono">${fmt(p.revenueMinor)}</td>
+        `;
+        tr.querySelector('.top-prod-name').textContent = p.name;
+        tr.querySelector('.analytics-bar-fill').style.width = `${pct}%`;
+        topTbody.appendChild(tr);
+      });
+    }
+  }
+
+  const mixEl = document.getElementById('dash-payment-mix');
+  if (mixEl) {
+    const mix = data.paymentMix || [];
+    const totalMinor = mix.reduce((a, m) => a + (m.totalMinor || 0), 0);
+    if (mix.length === 0 || totalMinor === 0) {
+      mixEl.innerHTML = '<div class="muted">No payment data yet.</div>';
+    } else {
+      mixEl.innerHTML = '';
+      for (const m of mix) {
+        const pct = Math.round(((m.totalMinor || 0) / totalMinor) * 100);
+        const row = document.createElement('div');
+        row.className = 'analytics-row';
+        row.innerHTML = `
+          <div class="analytics-row-head">
+            <span>${m.method === 'MOMO' ? 'Mobile Money' : 'Cash'} (${m.orders})</span>
+            <span class="mono">${fmt(m.totalMinor)} (${pct}%)</span>
+          </div>
+          <div class="analytics-bar-track"><div class="analytics-bar-fill ${m.method === 'MOMO' ? 'is-momo' : ''}"></div></div>
+        `;
+        row.querySelector('.analytics-bar-fill').style.width = `${pct}%`;
+        mixEl.appendChild(row);
+      }
+    }
+  }
+
+  const trendEl = document.getElementById('dash-daily-trend');
+  if (trendEl) {
+    const days = data.dailyTrend || [];
+    if (days.length === 0) {
+      trendEl.innerHTML = '<div class="muted">No sales in the last 7 days.</div>';
+    } else {
+      const maxDay = Math.max(1, ...days.map((d) => d.totalMinor || 0));
+      trendEl.innerHTML = '<div class="muted"><strong>Last 7 Days</strong></div>';
+      for (const d of days) {
+        const pct = Math.round(((d.totalMinor || 0) / maxDay) * 100);
+        const row = document.createElement('div');
+        row.className = 'analytics-row';
+        row.innerHTML = `
+          <div class="analytics-row-head">
+            <span>${formatHumanDate(d.day)} (${d.orders})</span>
+            <span class="mono">${fmt(d.totalMinor)}</span>
+          </div>
+          <div class="analytics-bar-track"><div class="analytics-bar-fill"></div></div>
+        `;
+        row.querySelector('.analytics-bar-fill').style.width = `${pct}%`;
+        trendEl.appendChild(row);
       }
     }
   }
@@ -811,7 +917,7 @@ function renderReports() {
   for (const [day, agg] of days) {
     const tr = document.createElement('tr');
     tr.innerHTML = `
-      <td class="mono">${day}</td>
+      <td>${formatHumanDate(day)}</td>
       <td class="mono">${agg.count}</td>
       <td class="mono">${fmt(agg.net)}</td>
       <td class="mono">${fmt(agg.nhil)}</td>
@@ -829,6 +935,7 @@ async function loadSales() {
   renderSalesTable();
   renderDashboard();
   renderReports();
+  loadDashboardAnalytics().catch(() => {});
 }
 
 for (const pill of document.querySelectorAll('[data-sales-filter]')) {
@@ -1218,10 +1325,18 @@ document.getElementById('receipt-cancel-btn').addEventListener('click', () => re
 
 async function triggerReceiptPrint() {
   if (!activeReceiptSale) return;
-  await api(`/api/sales/${activeReceiptSale.id}/reprint`, { method: 'POST' });
-  const receiptNo = activeReceiptSale.receiptNumber;
-  receiptDialog.close();
-  showToast(`Sent ${receiptNo} to printer.`);
+  try {
+    const res = await api(`/api/sales/${activeReceiptSale.id}/reprint`, { method: 'POST' });
+    if (res.printStatus === 'FAILED') {
+      showToast(`Print failed: ${res.printError || 'Check printer in Hardware settings'}`);
+      return;
+    }
+    const receiptNo = activeReceiptSale.receiptNumber;
+    receiptDialog.close();
+    showToast(`Sent ${receiptNo} to printer.`);
+  } catch (err) {
+    showToast(err.message || 'Failed to print receipt.');
+  }
 }
 
 receiptPrintBtn.addEventListener('click', triggerReceiptPrint);
@@ -1380,8 +1495,8 @@ function setPayMethod(method) {
   activePayMethod = method === 'MOMO' ? 'MOMO' : 'CASH';
   document.getElementById('pay-method-cash').classList.toggle('is-active', activePayMethod === 'CASH');
   document.getElementById('pay-method-momo').classList.toggle('is-active', activePayMethod === 'MOMO');
-  document.getElementById('cash-tender-section').style.display = activePayMethod === 'CASH' ? '' : 'none';
-  document.getElementById('momo-tender-section').style.display = activePayMethod === 'MOMO' ? '' : 'none';
+  document.getElementById('cash-tender-section').hidden = activePayMethod !== 'CASH';
+  document.getElementById('momo-tender-section').hidden = activePayMethod !== 'MOMO';
   updateChangeDisplay();
 }
 
@@ -1569,7 +1684,62 @@ async function loadBackups() {
   const data = await api('/api/backups');
   badge.className = `badge ${data.integrityOk ? 'badge-ok' : 'badge-danger'}`;
   badge.textContent = data.integrityOk ? 'OK (PRAGMA integrity_check)' : 'FAILED';
+  if (data.periodicSettings) {
+    const p = data.periodicSettings;
+    const freqEl = document.getElementById('cfg-backup-freq');
+    const retEl = document.getElementById('cfg-backup-retain');
+    const dirEl = document.getElementById('cfg-backup-dir');
+    const passEl = document.getElementById('cfg-backup-passphrase');
+    const lastEl = document.getElementById('backup-schedule-last');
+    if (freqEl) freqEl.value = p.frequency || 'off';
+    if (retEl) retEl.value = String(p.retainCount ?? 7);
+    if (dirEl && p.targetDir) dirEl.value = p.targetDir;
+    if (passEl) {
+      passEl.placeholder = p.hasPassphrase
+        ? 'Configured (leave blank to keep existing passphrase)'
+        : 'Enter passphrase for scheduled backups';
+    }
+    if (lastEl) {
+      lastEl.textContent = p.lastBackupAt
+        ? `Last backup: ${new Date(p.lastBackupAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`
+        : 'Last backup: Never';
+    }
+  }
 }
+
+document.getElementById('cfg-backup-browse-btn')?.addEventListener('click', async () => {
+  try {
+    const dirEl = document.getElementById('cfg-backup-dir');
+    const res = await api('/api/backups/pick-folder', {
+      method: 'POST',
+      body: JSON.stringify({ currentPath: dirEl?.value?.trim() || '' }),
+    });
+    if (!res.canceled && res.path && dirEl) {
+      dirEl.value = res.path;
+    }
+  } catch (err) {
+    showToast(err.message || 'Could not open folder picker');
+  }
+});
+
+document.getElementById('backup-schedule-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    const frequency = document.getElementById('cfg-backup-freq').value;
+    const retainCount = Number(document.getElementById('cfg-backup-retain').value || 7);
+    const targetDir = document.getElementById('cfg-backup-dir').value.trim();
+    const passphrase = document.getElementById('cfg-backup-passphrase').value;
+    await api('/api/backups/schedule', {
+      method: 'POST',
+      body: JSON.stringify({ frequency, retainCount, targetDir, ...(passphrase ? { passphrase } : {}) }),
+    });
+    document.getElementById('cfg-backup-passphrase').value = '';
+    showToast('Scheduled Desktop backup settings saved.');
+    await loadBackups();
+  } catch (err) {
+    showToast(err.message || 'Failed to save backup schedule');
+  }
+});
 
 document.getElementById('refresh-backups-btn')?.addEventListener('click', () => {
   loadBackups().catch((err) => showToast(err.message));
@@ -1646,6 +1816,20 @@ document.getElementById('backup-restore-upload-btn')?.addEventListener('click', 
     showToast(`Encrypted backup staged from ${file.name}. Restart WooPOS now to apply it.`);
   } catch (err) {
     showToast(err.message || 'Restore failed');
+  }
+});
+
+document.getElementById('sales-reconcile-btn')?.addEventListener('click', async () => {
+  if (!confirm('Pull completed POS orders from WooCommerce into your local ledger and advance receipt numbering?')) {
+    return;
+  }
+  try {
+    const res = await api('/api/sales/reconcile', { method: 'POST', body: JSON.stringify({}) });
+    showToast(`Reconciled ${res.imported} order(s) from WooCommerce (${res.skipped} already present).`);
+    await refreshState();
+    await loadSales();
+  } catch (err) {
+    showToast(err.message || 'Reconciliation failed');
   }
 });
 
@@ -1964,6 +2148,23 @@ document.getElementById('sync-settings-form')?.addEventListener('submit', async 
       }),
     });
     showToast('Shop & auto-sync settings saved.');
+    await refreshState();
+  } catch (err) {
+    showToast(err.message);
+  }
+});
+
+document.getElementById('gra-settings-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    const graUrl = document.getElementById('cfg-gra-url').value.trim();
+    const graKey = document.getElementById('cfg-gra-key').value.trim();
+    await api('/api/gra/settings', {
+      method: 'POST',
+      body: JSON.stringify({ graUrl, ...(graKey ? { graKey } : {}) }),
+    });
+    document.getElementById('cfg-gra-key').value = '';
+    showToast('GRA E-VAT settings saved.');
     await refreshState();
   } catch (err) {
     showToast(err.message);

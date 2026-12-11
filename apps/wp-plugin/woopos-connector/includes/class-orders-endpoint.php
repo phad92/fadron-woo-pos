@@ -19,6 +19,150 @@ class WooPOS_Orders_Endpoint
             'callback' => [self::class, 'get_by_sale_id'],
             'permission_callback' => ['WooPOS_Auth', 'verify_request'],
         ]);
+
+        register_rest_route('woopos/v1', '/orders/history', [
+            'methods' => 'GET',
+            'callback' => [self::class, 'get_order_history'],
+            'permission_callback' => ['WooPOS_Auth', 'verify_request'],
+        ]);
+    }
+
+    public static function get_order_history(WP_REST_Request $request): WP_REST_Response
+    {
+        $terminal_id = sanitize_text_field((string) $request->get_param('terminal_id'));
+        $page = max(1, (int) ($request->get_param('page') ?: 1));
+        $per_page = 50;
+
+        $meta_query = [
+            [
+                'key' => '_woopos_sale_id',
+                'compare' => 'EXISTS',
+            ],
+        ];
+        if ($terminal_id !== '') {
+            $meta_query[] = [
+                'key' => '_woopos_terminal_id',
+                'value' => $terminal_id,
+                'compare' => '=',
+            ];
+        }
+
+        $orders = wc_get_orders([
+            'limit' => $per_page + 1,
+            'page' => $page,
+            'orderby' => 'ID',
+            'order' => 'ASC',
+            'status' => ['completed', 'processing', 'refunded'],
+            'meta_query' => $meta_query,
+        ]);
+
+        $has_more = count($orders) > $per_page;
+        if ($has_more) {
+            array_pop($orders);
+        }
+
+        $result = [];
+        foreach ($orders as $order) {
+            if (!($order instanceof WC_Order)) {
+                continue;
+            }
+            $sale_id = (string) $order->get_meta('_woopos_sale_id');
+            if ($sale_id === '') {
+                continue;
+            }
+            $receipt_no = (string) $order->get_meta('_woopos_receipt_no');
+            $receipt_seq = 0;
+            if (preg_match('/(\d+)$/', $receipt_no, $m)) {
+                $receipt_seq = (int) $m[1];
+            }
+
+            $items = [];
+            $subtotal_minor = 0;
+            $net_minor = 0;
+            $nhil_minor = 0;
+            $getfund_minor = 0;
+            $vat_minor = 0;
+
+            foreach ($order->get_items('line_item') as $item) {
+                if (!($item instanceof WC_Order_Item_Product)) {
+                    continue;
+                }
+                $qty = max(1, (int) $item->get_quantity());
+                $item_sub = (int) round((float) $item->get_subtotal() * 100);
+                $item_net = (int) round((float) $item->get_total() * 100);
+                $item_disc = max(0, $item_sub - $item_net);
+                $taxes = $item->get_taxes();
+                $total_taxes = is_array($taxes['total'] ?? null) ? $taxes['total'] : [];
+                $i_nhil = (int) round((float) ($total_taxes[1] ?? 0) * 100);
+                $i_getfund = (int) round((float) ($total_taxes[2] ?? 0) * 100);
+                $i_vat = (int) round((float) ($total_taxes[3] ?? 0) * 100);
+                $i_tax = $i_nhil + $i_getfund + $i_vat;
+                if ($i_tax === 0) {
+                    $i_tax = (int) round((float) $item->get_total_tax() * 100);
+                    $i_vat = $i_tax;
+                }
+                $i_line_total = $item_net + $i_tax;
+                $unit_price_minor = (int) round($item_sub / $qty);
+
+                $subtotal_minor += $item_sub;
+                $net_minor += $item_net;
+                $nhil_minor += $i_nhil;
+                $getfund_minor += $i_getfund;
+                $vat_minor += $i_vat;
+
+                $product = $item->get_product();
+                $items[] = [
+                    'wcProductId' => (int) $item->get_product_id(),
+                    'variationId' => (int) $item->get_variation_id(),
+                    'sku' => $product ? (string) $product->get_sku() : '',
+                    'name' => (string) $item->get_name(),
+                    'quantity' => $qty,
+                    'unitPriceMinor' => $unit_price_minor,
+                    'subtotalMinor' => $item_sub,
+                    'discountMinor' => $item_disc,
+                    'netMinor' => $item_net,
+                    'nhilMinor' => $i_nhil,
+                    'getfundMinor' => $i_getfund,
+                    'vatMinor' => $i_vat,
+                    'lineTotalMinor' => $i_line_total,
+                ];
+            }
+
+            $total_minor = (int) round((float) $order->get_total() * 100);
+            $discount_minor = max(0, $subtotal_minor - $net_minor);
+            $sdc_id = (string) $order->get_meta('_woopos_fiscal_sdc_id');
+
+            $result[] = [
+                'saleId' => $sale_id,
+                'wcOrderId' => (int) $order->get_id(),
+                'receiptNumber' => $receipt_no !== '' ? $receipt_no : ('POS-' . str_pad((string) $order->get_id(), 6, '0', STR_PAD_LEFT)),
+                'receiptSeq' => $receipt_seq > 0 ? $receipt_seq : (int) $order->get_id(),
+                'terminalId' => (string) ($order->get_meta('_woopos_terminal_id') ?: $terminal_id),
+                'cashierId' => (string) ($order->get_meta('_woopos_cashier_id') ?: 'wc-sync'),
+                'paymentMethod' => (string) ($order->get_meta('_woopos_payment_method') ?: 'CASH'),
+                'paymentProvider' => (string) $order->get_meta('_woopos_payment_provider'),
+                'paymentReference' => (string) $order->get_meta('_woopos_payment_reference'),
+                'fiscalSdcId' => $sdc_id !== '' ? $sdc_id : null,
+                'fiscalStatus' => $sdc_id !== '' ? 'SIGNED' : 'PENDING',
+                'buyerName' => (string) $order->get_billing_first_name(),
+                'buyerTin' => (string) $order->get_meta('_woopos_buyer_tin'),
+                'subtotalMinor' => $subtotal_minor,
+                'discountMinor' => $discount_minor,
+                'netMinor' => $net_minor,
+                'nhilMinor' => $nhil_minor,
+                'getfundMinor' => $getfund_minor,
+                'vatMinor' => $vat_minor,
+                'totalMinor' => $total_minor,
+                'createdAt' => $order->get_date_created()?->date('c') ?? gmdate('c'),
+                'items' => $items,
+            ];
+        }
+
+        return new WP_REST_Response([
+            'orders' => $result,
+            'page' => $page,
+            'hasMore' => $has_more,
+        ], 200);
     }
 
     public static function get_by_sale_id(WP_REST_Request $request): WP_REST_Response|WP_Error

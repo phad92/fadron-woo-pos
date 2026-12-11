@@ -1,7 +1,14 @@
 import fs from 'node:fs';
-import { InMemoryTestProtector, WindowsDpapiProtector, type SecretProtector } from './security/dpapi.js';
+import { createRequire } from 'node:module';
+import {
+  ElectronSafeStorageProtector,
+  InMemoryTestProtector,
+  WindowsDpapiProtector,
+  type ElectronSafeStorageLike,
+  type SecretProtector,
+} from './security/dpapi.js';
 import { MemoryPrinterTransport, WindowsSpoolerTransport, type RawPrinterTransport } from './printing/windows-spooler.js';
-import { HttpGraEvatClient, StubGraEvatClient, type GraEvatClient } from './sync/gra-evat.js';
+import { HttpGraEvatClient, StubGraEvatClient, UnconfiguredGraEvatClient, type GraEvatClient } from './sync/gra-evat.js';
 
 export type RuntimeEnvironment = 'development' | 'production';
 
@@ -42,6 +49,9 @@ export function loadEnvFiles(candidatePaths: string[], targetEnv: NodeJS.Process
       let val = line.slice(eq + 1).trim();
       if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
         val = val.slice(1, -1);
+      } else {
+        // Strip inline comments on unquoted values: KEY=value # comment
+        val = val.replace(/\s+#.*$/, '').trim();
       }
       targetEnv[key] = val;
     }
@@ -74,8 +84,6 @@ export function resolveRuntimeConfig(env: NodeJS.ProcessEnv): ResolvedRuntimeCon
     const missing: string[] = [];
     if (!env.WOOPOS_WP_URL?.trim()) missing.push('WOOPOS_WP_URL');
     if (!env.WOOPOS_HMAC_SECRET?.trim()) missing.push('WOOPOS_HMAC_SECRET');
-    if (!env.WOOPOS_GRA_URL?.trim()) missing.push('WOOPOS_GRA_URL');
-    if (!env.WOOPOS_GRA_KEY?.trim()) missing.push('WOOPOS_GRA_KEY');
     if (!env.WOOPOS_PRINTER_NAME?.trim()) missing.push('WOOPOS_PRINTER_NAME');
     if (!env.WOOPOS_SHOP_TIN?.trim()) missing.push('WOOPOS_SHOP_TIN');
 
@@ -89,8 +97,8 @@ export function resolveRuntimeConfig(env: NodeJS.ProcessEnv): ResolvedRuntimeCon
     if (!wpUrl.startsWith('https://')) {
       throw new Error('Production startup aborted: WOOPOS_WP_URL must use https://');
     }
-    const graUrl = env.WOOPOS_GRA_URL!.trim();
-    if (!graUrl.startsWith('https://')) {
+    const graUrl = env.WOOPOS_GRA_URL?.trim() || null;
+    if (graUrl && !graUrl.startsWith('https://')) {
       throw new Error('Production startup aborted: WOOPOS_GRA_URL must use https://');
     }
     const shopTin = env.WOOPOS_SHOP_TIN!.trim();
@@ -105,7 +113,7 @@ export function resolveRuntimeConfig(env: NodeJS.ProcessEnv): ResolvedRuntimeCon
       wpUrl,
       hmacSecret: env.WOOPOS_HMAC_SECRET!.trim(),
       graUrl,
-      graKey: env.WOOPOS_GRA_KEY!.trim(),
+      graKey: env.WOOPOS_GRA_KEY?.trim() || null,
       printerName: env.WOOPOS_PRINTER_NAME!.trim(),
       shopName: env.WOOPOS_SHOP_NAME?.trim() || 'WooPOS Merchant',
       shopTin,
@@ -139,10 +147,25 @@ export function createRuntimeAdapters(cfg: ResolvedRuntimeConfig): {
   graClient: GraEvatClient;
 } {
   if (cfg.env === 'production') {
+    let protector: SecretProtector | null = null;
+    if (process.versions.electron) {
+      try {
+        const req = createRequire(import.meta.url);
+        const electronMod = req('electron') as { safeStorage?: ElectronSafeStorageLike };
+        if (electronMod.safeStorage?.isEncryptionAvailable()) {
+          protector = new ElectronSafeStorageProtector(electronMod.safeStorage);
+        }
+      } catch {
+        // Fall back to WindowsDpapiProtector if safeStorage cannot be loaded
+      }
+    }
     return {
-      protector: new WindowsDpapiProtector(),
+      protector: protector ?? new WindowsDpapiProtector(),
       printer: new WindowsSpoolerTransport(),
-      graClient: new HttpGraEvatClient(cfg.graUrl!, cfg.graKey!),
+      graClient:
+        cfg.graUrl && cfg.graKey
+          ? new HttpGraEvatClient(cfg.graUrl, cfg.graKey)
+          : new UnconfiguredGraEvatClient(),
     };
   }
 

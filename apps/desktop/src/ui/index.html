@@ -162,6 +162,11 @@
             <div class="stat-value mono" id="dash-low-stock">0</div>
             <div class="muted stat-sub" id="dash-out-stock">0 out of stock</div>
           </div>
+          <div class="stat-card">
+            <div class="stat-label">Average Basket</div>
+            <div class="stat-value mono" id="dash-avg-basket">GHS 0.00</div>
+            <div class="muted stat-sub" id="dash-units-sold">0 units sold</div>
+          </div>
         </div>
       </section>
 
@@ -201,6 +206,41 @@
               <tbody id="dash-low-stock-tbody"></tbody>
             </table>
           </div>
+        </section>
+      </div>
+
+      <div class="settings-grid mt-16">
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h3>Top 5 Most Sold Products</h3>
+              <p class="muted">Ranked by total units sold across completed sales.</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Product</th>
+                  <th>Units</th>
+                  <th>Revenue</th>
+                </tr>
+              </thead>
+              <tbody id="dash-top-products-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h3>Payment Mix &amp; 7-Day Trend</h3>
+              <p class="muted">Cash vs Mobile Money split and recent daily volume.</p>
+            </div>
+          </div>
+          <div id="dash-payment-mix" class="analytics-section"></div>
+          <div id="dash-daily-trend" class="analytics-section mt-16"></div>
         </section>
       </div>
     </main>
@@ -275,6 +315,7 @@
           </div>
           <div class="panel-actions">
             <button type="button" class="btn btn-danger btn-sm supervisor-only" id="sales-retry-quarantined-btn" hidden>Retry Quarantined</button>
+            <button type="button" class="btn btn-ghost btn-sm supervisor-only" data-supervisor-only id="sales-reconcile-btn" hidden>Reconcile from WooCommerce</button>
             <button type="button" class="btn btn-primary btn-sm" id="sales-sync-btn">Sync &amp; Retry Pending</button>
             <button type="button" class="btn btn-ghost btn-sm" id="refresh-sales-btn">Refresh</button>
           </div>
@@ -416,7 +457,7 @@
         </div>
       </section>
 
-      <section class="panel supervisor-only" id="stock-movements-panel" style="margin-top:16px;">
+      <section class="panel supervisor-only mt-16" id="stock-movements-panel">
         <div class="panel-head">
           <div>
             <h2>Stock Movements &amp; Reconciliation</h2>
@@ -700,6 +741,7 @@
         <aside class="settings-nav" aria-label="Settings sections">
           <button type="button" class="settings-nav-btn is-active" data-settings-tab="shop">Shop &amp; Auto-Sync</button>
           <button type="button" class="settings-nav-btn" data-settings-tab="sync">WooCommerce Sync</button>
+          <button type="button" class="settings-nav-btn supervisor-only" data-supervisor-only data-settings-tab="gra">GRA E-VAT</button>
           <button type="button" class="settings-nav-btn" data-settings-tab="checklist">Terminal Checklist</button>
           <button type="button" class="settings-nav-btn supervisor-only" data-supervisor-only data-settings-tab="backups">Backups &amp; Integrity</button>
         </aside>
@@ -749,6 +791,22 @@
             </form>
           </section>
 
+          <section class="panel settings-panel supervisor-only" data-supervisor-only data-settings-panel="gra">
+            <h2>GRA E-VAT Integration</h2>
+            <p class="muted">Configure the GRA E-VAT API endpoint and security key. Keys are encrypted at rest on this till (Supervisor/Admin only).</p>
+            <form id="gra-settings-form" class="form-grid">
+              <label>GRA E-VAT Endpoint URL
+                <input type="url" id="cfg-gra-url" placeholder="https://evat.gra.gov.gh/api" required />
+              </label>
+              <label>GRA E-VAT Security Key
+                <input type="password" id="cfg-gra-key" placeholder="Enter GRA security key" autocomplete="off" />
+              </label>
+              <div class="card-actions">
+                <button type="submit" class="btn btn-primary">Save GRA Settings</button>
+              </div>
+            </form>
+          </section>
+
           <section class="panel settings-panel" data-settings-panel="checklist">
             <h2>Guided Terminal Setup Checklist</h2>
             <p class="muted">Confirm terminal readiness before starting live counter sales.</p>
@@ -794,6 +852,33 @@
                 </div>
               </div>
             </div>
+
+            <form id="backup-schedule-form" class="backup-block form-grid mt-16">
+              <h3>Scheduled Desktop Backups</h3>
+              <p class="muted">Automatically save an encrypted <span class="mono">.wooposbak</span> backup to your Desktop on a daily or weekly schedule. <span id="backup-schedule-last">Last backup: Never</span></p>
+              <label>Backup Schedule
+                <select id="cfg-backup-freq">
+                  <option value="off">Off (Manual Only)</option>
+                  <option value="daily">Daily (Every 24 Hours)</option>
+                  <option value="weekly">Weekly (Every 7 Days)</option>
+                </select>
+              </label>
+              <label>Backups to Keep (Retention)
+                <input id="cfg-backup-retain" type="number" min="1" max="90" value="7" required />
+              </label>
+              <label>Desktop Backup Folder
+                <div class="input-with-btn">
+                  <input id="cfg-backup-dir" type="text" placeholder="Desktop\WooPOS Backups" required />
+                  <button type="button" class="btn btn-ghost" id="cfg-backup-browse-btn">Browse...</button>
+                </div>
+              </label>
+              <label>Schedule Encryption Passphrase (min 8 chars)
+                <input id="cfg-backup-passphrase" type="password" autocomplete="new-password" placeholder="Enter passphrase for scheduled backups" />
+              </label>
+              <div class="card-actions">
+                <button type="submit" class="btn btn-primary">Save Backup Schedule</button>
+              </div>
+            </form>
           </section>
         </div>
       </div>
@@ -880,7 +965,7 @@
       <span>Amount Due</span>
       <strong class="mono" id="tender-due">GHS 0.00</strong>
     </div>
-    <div class="segmented" style="margin-bottom:12px;">
+    <div class="segmented mb-12">
       <button type="button" class="seg-btn is-active" id="pay-method-cash" data-pay-method="CASH">Cash</button>
       <button type="button" class="seg-btn" id="pay-method-momo" data-pay-method="MOMO">Mobile Money</button>
     </div>
@@ -909,7 +994,7 @@
         <strong class="mono" id="tender-change">GHS 0.00</strong>
       </div>
     </div>
-    <div id="momo-tender-section" style="display:none;">
+    <div id="momo-tender-section" hidden>
       <label class="field-label">Mobile Money Network
         <select id="momo-provider">
           <option value="MTN MoMo">MTN MoMo</option>
@@ -920,7 +1005,7 @@
       <label class="field-label">Transaction Reference / ID
         <input type="text" id="momo-reference" placeholder="e.g. MOMO-948271625" />
       </label>
-      <label class="checkbox-row" style="display:flex;align-items:center;gap:8px;margin:10px 0 14px;cursor:pointer;">
+      <label class="checkbox-row b2b-toggle-row">
         <input type="checkbox" id="momo-confirmed" />
         <span>Payment confirmed on merchant phone</span>
       </label>
@@ -961,7 +1046,7 @@
   <dialog id="shift-dialog" aria-labelledby="shift-dialog-title">
     <h1 id="shift-dialog-title">Open Cashier Shift</h1>
     <label class="field-label">Opening Float (GHS)
-      <input type="number" step="0.01" min="0" id="opening-float-input" value="200.00" autofocus />
+      <input type="number" step="0.01" min="0" id="opening-float-input" value="0.00" autofocus />
     </label>
     <div class="dialog-actions">
       <button type="button" class="btn btn-ghost" id="shift-dialog-cancel">Cancel</button>

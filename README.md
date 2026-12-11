@@ -4,14 +4,14 @@ Offline-first Point of Sale (POS) desktop client and WooCommerce connector plugi
 
 ## Repository Structure
 
-| Path | Description |
-| :--- | :--- |
-| `apps/desktop` | `@woopos/desktop` — Electron + local HTTP UI server + SQLite WAL repository & outbox sync worker |
-| `apps/wp-plugin` | WordPress / WooCommerce connector plugin (`WooPOS_Auth` HMAC-SHA256 REST endpoints, reports, cashiers, stock sync) |
-| `packages/shared-types` | `@woopos/shared-types` — Shared TypeScript domain types |
-| `packages/tax-engine` | `@woopos/tax-engine` — Ghana Act 1151 tax calculation engine |
-| `packages/contracts` | `@woopos/contracts` — API and sync contract definitions |
-| `.github/workflows/ci.yml` | GitHub Actions CI verification (`windows-latest`, Node.js 22, pnpm 9) |
+| Path                         | Description                                                                                                          |
+| :--------------------------- | :------------------------------------------------------------------------------------------------------------------- |
+| `apps/desktop`             | `@woopos/desktop` — Electron + local HTTP UI server + SQLite WAL repository & outbox sync worker                  |
+| `apps/wp-plugin`           | WordPress / WooCommerce connector plugin (`WooPOS_Auth` HMAC-SHA256 REST endpoints, reports, cashiers, stock sync) |
+| `packages/shared-types`    | `@woopos/shared-types` — Shared TypeScript domain types                                                           |
+| `packages/tax-engine`      | `@woopos/tax-engine` — Ghana Act 1151 tax calculation engine                                                      |
+| `packages/contracts`       | `@woopos/contracts` — API and sync contract definitions                                                           |
+| `.github/workflows/ci.yml` | GitHub Actions CI verification (`windows-latest`, Node.js 22, pnpm 9)                                              |
 
 ## Requirements
 

@@ -2,6 +2,7 @@ node_modules/
 dist/
 *.tsbuildinfo
 .env
+_.env
 .env.*
 !.env.example
 *.sqlite
@@ -12,3 +13,7 @@ Thumbs.db
 
 logs/
 *.log
+
+# Packaging outputs (bundled runtime config contains secrets)
+apps/desktop/release/
+apps/desktop/release-config/

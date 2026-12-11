@@ -9,7 +9,7 @@
     "build": "tsc -p tsconfig.json",
     "start": "tsc -p tsconfig.json && node dist/electron/start-ui.js",
     "electron:start": "tsc -p tsconfig.json && electron dist/electron/main.js",
-    "package:win": "tsc -p tsconfig.json && electron-builder --win nsis",
+    "package:win": "node ../../scripts/prepare-package-env.mjs && tsc -p tsconfig.json && electron-builder --win nsis",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "tsc -p tsconfig.json && node --test dist/tests/*.test.js"
   },
@@ -19,7 +19,8 @@
     "@woopos/tax-engine": "workspace:*"
   },
   "devDependencies": {
-    "electron": "^45.6.1"
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
   },
   "build": {
     "appId": "com.fadron.woopos",
@@ -31,6 +32,12 @@
       "dist/**/*",
       "src/ui/**/*",
       "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "release-config/app.env",
+        "to": "app.env"
+      }
     ],
     "win": {
       "target": [
@@ -44,7 +51,8 @@
     },
     "nsis": {
       "oneClick": false,
-      "allowToChangeInstallationDirectory": true
+      "allowToChangeInstallationDirectory": true,
+      "include": "build/installer.nsh"
     }
   }
 }

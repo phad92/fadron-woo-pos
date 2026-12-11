@@ -1,0 +1,26 @@
+# WooPOS Desktop Environment Configuration
+# Copy this file to `.env` (in repo root, `apps/desktop/.env`, or `%APPDATA%\@woopos\desktop\.env`).
+# Existing shell environment variables take precedence over values in `.env`.
+
+# Required: 'development' or 'production'
+WOOPOS_ENV=development
+
+# Terminal & UI Server
+WOOPOS_TERMINAL_ID=till-1
+WOOPOS_UI_PORT=4177 #4173
+
+# Shop & Hardware
+WOOPOS_SHOP_NAME=Fadron Supermarket
+WOOPOS_SHOP_TIN=C0000000000
+WOOPOS_PRINTER_NAME=POS-80
+
+# WooCommerce Connector (required in production; configurable in Settings in dev)
+WOOPOS_WP_URL=https://pos.dailygadgetsimports.com #http://localhost:8887
+WOOPOS_HMAC_SECRET=6ec57085e90f5f0f82220592483d85b3fdb08093cbbc4b87b0f36ae119a043a3
+
+# GRA E-VAT (required in production when live fiscalization is enabled)
+# WOOPOS_GRA_URL=
+# WOOPOS_GRA_KEY=
+
+# Development only: set to 1 to seed demo cashier-1 (PIN 1234) & supervisor-1 (PIN 9999) when DB is empty
+# WOOPOS_ALLOW_DEMO=1

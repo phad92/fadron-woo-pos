@@ -15,6 +15,53 @@ export interface ConnectorClientConfig {
   timeoutMs?: number;
 }
 
+export interface SyncedOrderHistoryLineDto {
+  wcProductId: number;
+  variationId: number;
+  sku: string;
+  name: string;
+  quantity: number;
+  unitPriceMinor: number;
+  subtotalMinor: number;
+  discountMinor: number;
+  netMinor: number;
+  nhilMinor: number;
+  getfundMinor: number;
+  vatMinor: number;
+  lineTotalMinor: number;
+}
+
+export interface SyncedOrderHistoryItemDto {
+  saleId: string;
+  wcOrderId: number;
+  receiptNumber: string;
+  receiptSeq: number;
+  terminalId: string;
+  cashierId: string;
+  paymentMethod: 'CASH' | 'MOMO';
+  paymentProvider?: string;
+  paymentReference?: string;
+  fiscalSdcId: string | null;
+  fiscalStatus: 'SIGNED' | 'PENDING';
+  buyerName?: string;
+  buyerTin?: string;
+  subtotalMinor: number;
+  discountMinor: number;
+  netMinor: number;
+  nhilMinor: number;
+  getfundMinor: number;
+  vatMinor: number;
+  totalMinor: number;
+  createdAt: string;
+  items: SyncedOrderHistoryLineDto[];
+}
+
+export interface OrderHistoryResponseDto {
+  orders: SyncedOrderHistoryItemDto[];
+  page: number;
+  hasMore: boolean;
+}
+
 export class ConnectorHttpError extends Error {
   constructor(
     public readonly status: number,
@@ -66,6 +113,11 @@ export class ConnectorClient {
 
   async getOrderBySaleId(saleId: string): Promise<{ saleId: string; wcOrderId: number; wcTotalMinor: number }> {
     return this.request('GET', `/woopos/v1/orders/by-sale/${encodeURIComponent(saleId)}`);
+  }
+
+  async getOrderHistory(terminalId: string, page = 1): Promise<OrderHistoryResponseDto> {
+    const qs = new URLSearchParams({ terminal_id: terminalId, page: String(page) }).toString();
+    return this.request<OrderHistoryResponseDto>('GET', '/woopos/v1/orders/history', undefined, qs);
   }
 
   async getRefundChanges(cursor: string): Promise<{ refunds: RefundChangeDto[]; nextCursor: string }> {
